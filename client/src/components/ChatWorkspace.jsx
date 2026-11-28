@@ -85,6 +85,21 @@ export default function ChatWorkspace({ agentView = false }) {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  // Close the chat context menu on an outside click, scroll, or Escape.
+  useEffect(() => {
+    if (!chatMenu) return;
+    const close = () => setChatMenu(null);
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [chatMenu]);
+
   const activeTabDef = TABS.find((t) => t.key === activeTab) || TABS[0];
   const filterRef = useRef(activeTabDef);
   filterRef.current = activeTabDef;

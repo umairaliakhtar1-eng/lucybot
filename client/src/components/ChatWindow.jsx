@@ -294,10 +294,29 @@ export default function ChatWindow({
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
     window.addEventListener('click', close);
     window.addEventListener('scroll', close, true);
-    return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [menu]);
+
+  // The translation popup should also close on an outside click or Escape.
+  useEffect(() => {
+    if (!translatePop) return;
+    const close = () => setTranslatePop(null);
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [translatePop]);
 
   useEffect(() => { setTranslatePop(null); }, [active?.id]);
 
