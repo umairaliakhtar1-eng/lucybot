@@ -17,20 +17,20 @@ function backupFileName(date = new Date()) {
   )}${p(date.getMinutes())}${p(date.getSeconds())}.db`;
 }
 
-// SQLite ka VACUUM INTO WAL-mode mein bhi ek consistent snapshot deta hai —
-// main .db file ko raw copy karne se nahi (watch-out: raw copy aakhri writes
-// khoye deti kyunki wo WAL mein hoti hain).
+// SQLite's VACUUM INTO gives a consistent snapshot even in WAL mode —
+// unlike a raw copy of the main .db file (watch out: a raw copy loses the
+// latest writes because they are still in the WAL).
 function createBackup() {
   ensureBackupDir();
   const dest = path.join(config.backupDir, backupFileName());
-  // Path mein single quote ho to escape karo (SQL string literal)
+  // Escape single quotes in the path (SQL string literal)
   const escaped = dest.replace(/'/g, "''");
   db.prepare(`VACUUM INTO '${escaped}'`).run();
   pruneBackups();
   return dest;
 }
 
-// Backups ki list, naye se puraane order mein
+// List of backups, newest first
 function listBackups() {
   ensureBackupDir();
   return fs
@@ -43,7 +43,7 @@ function listBackups() {
     .sort((a, b) => b.file.localeCompare(a.file));
 }
 
-// Sirf aakhri N backups rakhna (default 10)
+// Keep only the last N backups (default 10)
 function pruneBackups() {
   const keep = Math.max(1, parseInt(config.backupKeep, 10) || 10);
   const backups = listBackups();
@@ -51,7 +51,7 @@ function pruneBackups() {
   for (const b of toDelete) {
     try {
       fs.unlinkSync(b.path);
-      console.log(`[backup] purana backup delete: ${b.file}`);
+      console.log(`[backup] deleted old backup: ${b.file}`);
     } catch (e) {
       console.warn(`[backup] delete fail: ${b.file} (${e.message})`);
     }

@@ -1,10 +1,10 @@
 const crypto = require('node:crypto');
 const config = require('../config');
 
-// Access tokens ko DB me plain text me rakhna bura hota hai - SQLite file
-// kisi ko bhi copy ho sakti hai. Is liye AES-256-GCM se encrypt karte hain,
-// key JWT_SECRET se derive hoti hai (agar JWT_SECRET badla to purana data
-// decrypt nahi hoga, is liye production me ise stable rakhna zaroori hai).
+// Storing access tokens as plain text in the DB is unsafe - the SQLite file
+// can be copied by anyone. So we encrypt with AES-256-GCM, deriving the key
+// from JWT_SECRET (if JWT_SECRET changes, old data can no longer be decrypted,
+// so it must be kept stable in production).
 const KEY = crypto
   .createHash('sha256')
   .update(config.jwtSecret || 'boss-lucy')
@@ -35,13 +35,13 @@ function decrypt(payload) {
     decipher.setAuthTag(Buffer.from(parts[2], 'hex'));
     return Buffer.concat([decipher.update(Buffer.from(parts[3], 'hex')), decipher.final()]).toString('utf8');
   } catch (err) {
-    // JWT_SECRET badal gaya ya data corrupt hai
+    // JWT_SECRET changed or the data is corrupt
     console.warn('[crypto] decrypt failed:', err.message);
     return null;
   }
 }
 
-// UI me token kabhi poora nahi dikhana - sirf pehla/akhri characters.
+// Never show the full token in the UI - only the first/last characters.
 function mask(value, { head = 8, tail = 4 } = {}) {
   if (!value) return null;
   const s = String(value);

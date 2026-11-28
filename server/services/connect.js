@@ -3,8 +3,8 @@ const db = require('../db');
 const { graphUrl } = require('./send');
 const { telegramApi, secretForToken } = require('./telegram');
 
-// Meta Graph se token verify karna - agar token valid hai to account ka
-// naam/ID bhi mil jata hai, jo UI me dikhane ke liye best hai.
+// Verify a token against the Meta Graph - if the token is valid, we also get
+// the account name/ID, which is ideal for showing in the UI.
 async function verifyToken(channel, creds) {
   if (!creds || !creds.token) {
     return { ok: false, error: 'Access token missing' };
@@ -38,25 +38,26 @@ async function verifyToken(channel, creds) {
         username: data.username || null,
       };
     }
-    return { ok: false, error: 'Token valid hai lekin account nahi mila' };
+    return { ok: false, error: 'Token is valid but no account was found' };
   } catch (err) {
     return { ok: false, error: err.message };
   }
 }
 
-// Webhook ko Meta app par subscribe karwa deta hai (page/instagram/whatsapp).
-// Do step: app-level subscription + page/IG-level subscribe.
+// Subscribes the webhook to the Meta app (page/instagram/whatsapp).
+// Two steps: app-level subscription + page/IG-level subscribe.
 async function subscribeWebhook(channel, creds, callbackUrl) {
   if (!creds || !creds.token) return { ok: false, error: 'Access token missing' };
-  if (!callbackUrl) return { ok: false, error: 'Public callback URL chahiye (server ke public host par)' };
+  if (!callbackUrl) return { ok: false, error: 'A public callback URL is required (on the server public host)' };
 
-  // Telegram apne aap webhook set karta hai. URL me token ka hash daalte hain
-  // taake multi-bot setup me sahi bot ka update pahunch sake, aur secret_token
-  // se confirm hota hai ke request Telegram hi bhej raha hai.
+  // Telegram sets its webhook automatically. We put a hash of the token in the
+  // URL so updates reach the right bot in a multi-bot setup, and secret_token
+  // confirms the request was sent by Telegram.
   if (channel === 'telegram') {
-    // URL me connection id nahi, token ka hash rakhte hain. Render deploy par
-    // DB reset hone se connection id badal sakti hai, lekin token same rehne
-    // par hash same rehta hai - webhook phir bhi sahi jagah pahunchta hai.
+    // The URL contains a hash of the token, not the connection id. A Render
+    // deploy can reset the DB and change the connection id, but as long as the
+    // token stays the same the hash stays the same - the webhook still reaches
+    // the right place.
     const secret = secretForToken(creds.token);
     const url = `${callbackUrl.replace(/\/$/, '')}/telegram/${secret}`;
     const result = await telegramApi(creds.token, 'setWebhook', {
@@ -75,7 +76,7 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
     };
   }
 
-  if (!creds.appId) return { ok: false, error: 'App ID missing hai - subscription ke liye chahiye' };
+  if (!creds.appId) return { ok: false, error: 'App ID is missing - it is required for subscription' };
 
   const objectMap = {
     facebook: 'page',
@@ -83,14 +84,15 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
     whatsapp: 'whatsapp_business_account',
   };
   const object = objectMap[channel];
-  if (!object) return { ok: false, error: `Channel ${channel} supported nahi` };
+  if (!object) return { ok: false, error: `Channel ${channel} is not supported` };
 
   const verifyToken = creds.verifyToken || config.verifyToken;
   if (!verifyToken) return { ok: false, error: 'Verify token missing' };
 
-  // App-level /subscriptions endpoint sirf APP access token leta hai
-  // ({app-id}|{app-secret}); page token se Meta "(#15) app access_token" error
-  // deta hai. App secret sirf tab available hota hai jab connection me save ho.
+  // The app-level /subscriptions endpoint only accepts an APP access token
+  // ({app-id}|{app-secret}); a page token makes Meta return a
+  // "(#15) app access_token" error. The app secret is only available when it
+  // has been saved in the connection.
   const appAccessToken = creds.appSecret ? `${creds.appId}|${creds.appSecret}` : creds.token;
 
   try {
@@ -113,27 +115,27 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
       ok: true,
       success: data.success !== false,
       object,
-      message: data.success === false ? 'Subscribe nahi hua' : 'Webhook subscribed',
+      message: data.success === false ? 'Subscription failed' : 'Webhook subscribed',
     };
   } catch (err) {
     return { ok: false, error: err.message };
   }
 }
 
-// Page/IG ko app se linked karta hai (page-level subscribe).
+// Links the Page/IG account to the app (page-level subscribe).
 async function subscribeAccount(channel, creds) {
   if (!creds || !creds.token) return { ok: false, error: 'Access token missing' };
-  // Telegram me page/IG jaisa account-level subscribe nahi hota - webhook
-  // setWebhook se seedha bot par lag jata hai.
+  // Telegram has no page/IG-style account-level subscribe - the webhook is
+  // attached directly to the bot via setWebhook.
   if (channel === 'telegram') return { ok: true, success: true };
-  if (!creds.accountId) return { ok: false, error: 'Account ID missing hai' };
+  if (!creds.accountId) return { ok: false, error: 'Account ID is missing' };
 
-  // Instagram ke liye account_id = IG account id, page ke liye page id.
+  // For Instagram, account_id = IG account id; for a Page, the page id.
   const node = channel === 'whatsapp' ? creds.accountId : creds.accountId;
   const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
 
   try {
-    // Meta ko `subscribed_fields` explicitly chahiye, warna:
+    // Meta requires `subscribed_fields` explicitly, otherwise:
     // "(#100) The parameter subscribed_fields is required."
     const fields = channel === 'whatsapp' ? 'messages' : 'messages,messaging_postbacks';
     const url =

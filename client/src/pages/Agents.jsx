@@ -27,7 +27,7 @@ function AgentRowPhoto({ agent, onPhoto }) {
         type="button"
         onClick={() => ref.current?.click()}
         disabled={busy}
-        title="Set profile picture / 设置头像"
+        title="Set profile picture"
         className="rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-500 hover:bg-slate-50"
       >
         {busy ? '…' : '📷'}
@@ -61,19 +61,19 @@ export default function Agents() {
     setErr('');
     try {
       await api.createAgent(name.trim(), email.trim(), password, isOwner ? role : 'agent');
-      setMsg(`${role === 'admin' ? 'Admin' : 'Agent'} ban gaya: ${email.trim()}`);
+      setMsg(`${role === 'admin' ? 'Admin' : 'Agent'} created: ${email.trim()}`);
       setName('');
       setEmail('');
       setPassword('');
       setRole('agent');
       load();
     } catch (e) {
-      setErr(e.message || 'Something went wrong / 出错了');
+      setErr(e.message || 'Something went wrong');
     }
   }
 
   async function remove(id) {
-    if (!window.confirm('Delete this agent? / 确认删除该客服？')) return;
+    if (!window.confirm('Delete this agent?')) return;
     try {
       await api.deleteAgent(id);
       setAgents((prev) => prev.filter((a) => a.id !== id));
@@ -93,8 +93,8 @@ export default function Agents() {
     }
   }
 
-  // Owner kisi ko bhi (khud aur doosre owner ke ilawa) delete kar sakta hai;
-  // admin sirf agents ko. Owner account kabhi delete nahi hota.
+  // The owner can delete anyone (except themselves and other owners);
+  // admins can delete only agents. Owner accounts can never be deleted.
   const canDelete = (a) =>
     a.id !== user?.id && a.role !== 'owner' && (isOwner || a.role !== 'admin');
 
@@ -112,7 +112,7 @@ export default function Agents() {
       <form onSubmit={create} className="mt-4 rounded-xl border border-lemon-soft bg-white p-4 shadow">
         <div className={`grid gap-3 ${isOwner ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`}>
           <input
-            placeholder="Naam"
+            placeholder="Name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
@@ -201,7 +201,7 @@ export default function Agents() {
             </div>
           </div>
         ))}
-        {!agents.length && <p className="p-4 text-sm text-slate-400">No agents yet. / 暂无客服。</p>}
+        {!agents.length && <p className="p-4 text-sm text-slate-400">No agents yet.</p>}
       </div>
     </div>
   );

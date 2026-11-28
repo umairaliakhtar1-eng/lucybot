@@ -1,13 +1,13 @@
 const config = require('../config');
 const { resolveCredentials, graphUrl } = require('./send');
 
-// Har inbound message par Graph API call karna slow tha (aur rate limits bhi).
-// Contact ka naam/photo cache karo: successful 30 min, fallback 5 min.
+// Calling the Graph API on every inbound message was slow (and hit rate limits).
+// Cache the contact's name/photo: successful lookups for 30 min, fallbacks for 5 min.
 const contactCache = new Map();
 const CONTACT_TTL_MS = 30 * 60 * 1000;
 const FALLBACK_TTL_MS = 5 * 60 * 1000;
 
-// Best-effort contact identity lookup. Kisi bhi failure par id hi naam ban jata hai.
+// Best-effort contact identity lookup. On any failure, the id becomes the name.
 async function resolveContact(channel, externalId, connectionId) {
   const key = `${channel}:${connectionId || 'env'}:${externalId}`;
   const cached = contactCache.get(key);
@@ -36,16 +36,16 @@ async function fetchContact(channel, externalId, connectionId) {
       if (data && (data.name || data.profile_pic)) {
         return { name: data.name || externalId, photo: data.profile_pic || null };
       }
-      // Direct PSID lookup fail ho sakta hai (dev-mode app / expired PSID).
-      // Messenger page-conversations edge se participant name de deta hai.
+      // A direct PSID lookup can fail (dev-mode app / expired PSID).
+      // The Messenger page-conversations edge can provide the participant name.
       const viaConv = await facebookNameFromConversations(creds, externalId);
       if (viaConv) return { name: viaConv, photo: null };
     }
 
     if (channel === 'instagram') {
       const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
-      // Instagram Login wale accounts graph.instagram.com par scoped user node
-      // se resolve hote hain; FB-hosted IG par direct scoped-user lookup chalta hai.
+      // Instagram Login accounts resolve via a scoped user node on
+      // graph.instagram.com; on FB-hosted IG a direct scoped-user lookup works.
       const node = host === 'instagram' && creds.accountId ? `${creds.accountId}` : externalId;
       const res = await fetch(
         `${graphUrl(host, node)}?fields=username,name,profile_pic&access_token=${encodeURIComponent(creds.token)}`
@@ -62,13 +62,13 @@ async function fetchContact(channel, externalId, connectionId) {
       }
     }
   } catch {
-    // network error - fallback name chalega
+    // network error - the fallback name will be used
   }
   return { name: externalId, photo: null };
 }
 
-// Multiple Facebook pages ho sakti hain, is liye cache per-page key hoti hai
-// warna ek page ka data doosre pe leak ho jayega.
+// There can be multiple Facebook pages, so the cache is keyed per page;
+// otherwise data from one page could leak into another.
 const fbCache = new Map();
 
 async function facebookNameFromConversations(creds, externalId) {

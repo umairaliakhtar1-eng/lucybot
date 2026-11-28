@@ -13,12 +13,12 @@ const PUBLIC_URL = trim(process.env.R2_PUBLIC_URL);
 
 if (isR2Configured) {
   if (!PUBLIC_URL) {
-    console.warn('[r2] R2 configured hai lekin R2_PUBLIC_URL set nahi - public access fail ho sakta hai');
+    console.warn('[r2] R2 is configured but R2_PUBLIC_URL is not set - public access may fail');
   }
   console.log('[r2] Cloudflare R2 storage enabled');
 } else {
   console.warn(
-    '[r2] R2 NOT configured (endpoint/accessKey/secret/bucket ki zaroorat hai) - uploads local disk pe honge. Render pe local disk ephemeral hai.'
+    '[r2] R2 NOT configured (endpoint/accessKey/secret/bucket are required) - uploads will go to the local disk. On Render, the local disk is ephemeral.'
   );
 }
 

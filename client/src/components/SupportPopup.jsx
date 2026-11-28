@@ -19,15 +19,13 @@ export default function SupportPopup({ className = '' }) {
           <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-sm font-semibold text-brand">24/7 Support / 24/7 支持</p>
+                <p className="text-sm font-semibold text-brand">24/7 Support</p>
                 <h3 className="mt-1 text-xl font-bold text-slate-800">Telegram: @ZEUS9115</h3>
               </div>
               <button onClick={() => setOpen(false)} className="rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-500 hover:bg-slate-100">✕</button>
             </div>
             <p className="mt-3 text-sm leading-relaxed text-slate-600">
               Need help or want to get started? Contact us directly on Telegram.
-              <br />
-              <span className="text-slate-500">需要帮助或想开始使用？请直接在 Telegram 上联系我们。</span>
             </p>
             <a
               href="https://t.me/ZEUS9115"
@@ -35,7 +33,7 @@ export default function SupportPopup({ className = '' }) {
               rel="noreferrer"
               className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-[#229ED9] px-4 py-3 text-sm font-semibold text-white transition hover:brightness-110"
             >
-              Contact on Telegram / 在 Telegram 联系
+              Contact on Telegram
             </a>
           </div>
         </div>

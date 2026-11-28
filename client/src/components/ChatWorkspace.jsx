@@ -8,12 +8,12 @@ import Avatar from './Avatar.jsx';
 const MIN_LIST_WIDTH = 200;
 const MAX_LIST_WIDTH = 640;
 const LIST_WIDTH_KEY = 'inbox-list-width';
-// SSE realtime updates karta hai; ye sirf safety-net refresh hai (pehle 10s
-// tha - har 10s par poori list + open chat dobara fetch ho rahi thi).
+// SSE handles real-time updates; this is only a safety-net refresh (it used
+// to be 10s - the full list and open chat were fetched again every 10s).
 const AUTO_REFRESH_MS = 60000;
 
-// State churn rokne ke liye: agar data wahi hai to purana reference wapas do,
-// taake 200-row list aur open chat dobara render na hon.
+// To avoid state churn: if the data is unchanged, return the previous reference,
+// so the 200-row list and open chat are not re-rendered.
 function conversationsSignature(list) {
   return list
     .map(
@@ -33,8 +33,8 @@ function messagesSignature(list) {
     .join('|');
 }
 
-// Inbox tabs: All aur Unread ke sath status filters. "Unread" backend se
-// query hota hai (c.unread > 0); status filters bhi API ke through.
+// Inbox tabs: All and Unread along with status filters. "Unread" is queried
+// on the backend (c.unread > 0); status filters also go through the API.
 const TABS = [
   { key: 'all', label: 'All', status: 'all', unread: false },
   { key: 'unread', label: 'Unread', status: 'all', unread: true },
@@ -58,7 +58,7 @@ export default function ChatWorkspace({ agentView = false }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [mobileNotes, setMobileNotes] = useState(false);
-  // Mobile par Inbox list ek popup drawer ki tarah khulti hai (chat ke upar).
+  // On mobile, the inbox list opens like a popup drawer (above the chat).
   const [mobileInbox, setMobileInbox] = useState(false);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window === 'undefined' ? false : window.matchMedia('(max-width: 767px)').matches
@@ -91,14 +91,14 @@ export default function ChatWorkspace({ agentView = false }) {
   const agentFilterRef = useRef(agentFilter);
   agentFilterRef.current = agentFilter;
 
-  // Kya conversation current tab ke filter ko match karti hai?
-  // My Chats ke Unread tab mein naye assignment (assign_pending) bhi "unread"
-  // count hoti hain — agent ko red chats wahan bhi dikhein.
+  // Does the conversation match the current tab's filter?
+  // In My Chats' Unread tab, new assignments (assign_pending) also count as "unread"
+  // so the agent sees the red-highlighted chats there too.
   function matchesTab(conversation) {
     const f = filterRef.current;
     if (f.unread && !(conversation.unread > 0) && !(agentView && conversation.assign_pending)) return false;
     if (f.status !== 'all' && conversation.status !== f.status) return false;
-    // Agent filter (sirf Inbox/admin): 'none' = unassigned, warna agent id.
+    // Agent filter (Inbox/admin only): 'none' = unassigned, otherwise an agent id.
     const ag = agentFilterRef.current;
     if (!agentView && ag !== 'all') {
       if (ag === 'none') {
@@ -157,7 +157,7 @@ export default function ChatWorkspace({ agentView = false }) {
         setActiveId(id);
         setMessages(list);
         setActive(conversation);
-        // Mobile: chat khulte hi list drawer band, notes drawer bhi band.
+        // On mobile: when a chat opens, close the list drawer and the notes drawer.
         setMobileInbox(false);
         setMobileNotes(false);
         setConversations((prev) =>
@@ -179,8 +179,8 @@ export default function ChatWorkspace({ agentView = false }) {
       if (!silent) setRefreshing(true);
       try {
         const f = filterRef.current;
-        // My Chats ka Unread tab client-side filter hota hai (unread ya
-        // assign_pending), is liye server ka unread filter sirf Inbox ke liye.
+        // My Chats' Unread tab is filtered on the client side (unread or
+        // assign_pending), so the server-side unread filter applies only to the Inbox.
         const { conversations: list } = await api.conversations({
           status: f.status,
           unread: f.unread && !agentView,
@@ -192,7 +192,7 @@ export default function ChatWorkspace({ agentView = false }) {
           next = [...next]
             .filter((c) => matchesTab(c))
             .sort((a, b) => (b.last_message_at || 0) - (a.last_message_at || 0));
-          // Data wahi hai to purana reference rakho - list dobara render na ho.
+          // If the data is unchanged, keep the previous reference so the list does not re-render.
           return conversationsSignature(prev) === conversationsSignature(next) ? prev : next;
         });
         if (!agentView) {
@@ -206,8 +206,8 @@ export default function ChatWorkspace({ agentView = false }) {
                 ? prev
                 : conversation
             );
-            // Polling se aayi hui bilkul wahi messages ho to reference na badlo
-            // (warna poora thread har refresh par re-render hota hai).
+            // If polling returns exactly the same messages, keep the reference
+            // (otherwise the whole thread re-renders on every refresh).
             setMessages((prev) =>
               messagesSignature(prev) === messagesSignature(msgs) ? prev : msgs
             );
@@ -244,10 +244,10 @@ export default function ChatWorkspace({ agentView = false }) {
         const sorted = [...filtered].sort((a, b) => (b.last_message_at || 0) - (a.last_message_at || 0));
         if (cancelled) return;
         setConversations(sorted.filter((c) => matchesTab(c)));
-        // My Chats: koi chat khud nahi khulti — jab tak agent khud click na kare,
-        // nayi assigned chat red highlight mein visible rahe. Inbox (admin/owner)
-        // mein desktop par pehli chat khud khul jati hai; mobile par list hi
-        // dikhti hai (chat tap karne par khulegi).
+        // My Chats: no chat opens automatically - until the agent clicks it,
+        // a newly assigned chat stays visible with a red highlight. In the Inbox (admin/owner)
+        // on desktop, the first chat opens automatically; on mobile, only the list
+        // is shown (the chat opens when tapped).
         if (!agentView && sorted.length && !f.unread && !isMobile) {
           const snap = await api.conversation(sorted[0].id);
           if (cancelled) return;
@@ -427,8 +427,8 @@ export default function ChatWorkspace({ agentView = false }) {
     }
   }
 
-  // Meta already-sent message edit nahi kar sakta, is liye corrected text naya
-  // message ban kar jata hai aur purana "(edited)" mark ho jata hai.
+  // Meta does not allow editing an already-sent message, so the corrected text
+  // becomes a new message and the old one is marked "(edited)".
   async function editMessage(messageId, body) {
     if (!activeId) return;
     const { message, edited } = await api.editMessage(activeId, messageId, body);
@@ -464,7 +464,7 @@ export default function ChatWorkspace({ agentView = false }) {
         media || {}
       );
       setConversations((prev) => upsert(prev, conversation));
-      // Agent-wise counts turant update karo (filter dropdown ke numbers).
+      // Update the per-agent counts immediately (the numbers in the filter dropdown).
       api.assignmentCounts().then(setAgentCounts).catch(() => {});
       setActive((t) => (t && t.id === activeId ? conversation : t));
       if (noteRecord) setMessages((prev) => mergeMessages(prev, [noteRecord]));
@@ -598,8 +598,8 @@ export default function ChatWorkspace({ agentView = false }) {
     });
   }, [sorted, q, user?.role]);
 
-  // Mobile: jab chat khula hai to list popup drawer banti hai (Inbox icon se
-  // khulti hai), warna poori screen. Desktop par hamesha side-by-side.
+  // On mobile: when a chat is open, the list becomes a popup drawer
+  // (opened from the Inbox icon); otherwise it fills the screen. On desktop it is always side-by-side.
   const listMobileClasses = !activeId
     ? 'flex w-full'
     : mobileInbox
@@ -657,9 +657,9 @@ export default function ChatWorkspace({ agentView = false }) {
               {t.label}
             </button>
           ))}
-          {/* Agent tabs (sirf admin/owner): click = us agent ki chats,
-              active chip par dobara click = filter hat jata hai.
-              Har naam ke saath uske assigned chats ka count hai. */}
+          {/* Agent tabs (admin/owner only): click = that agent's chats,
+              clicking the active chip again = the filter is removed.
+              Each name shows the count of chats assigned to that agent. */}
           {!agentView && isStaff && agentCounts.agents.length > 0 && (
             <span className="mx-1 h-4 w-px shrink-0 bg-slate-300" />
           )}

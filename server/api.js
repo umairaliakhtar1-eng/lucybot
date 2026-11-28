@@ -55,7 +55,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Owner admin se upar hai: sirf owner naye admins bana/promote/demote kar sakta hai.
+// The owner is above admins: only the owner can create/promote/demote new admins.
 function requireOwner(req, res, next) {
   if (req.agent.role !== 'owner') {
     return res.status(403).json({ error: 'Owner access required' });
@@ -63,7 +63,7 @@ function requireOwner(req, res, next) {
   next();
 }
 
-// Admin/owner koi bhi note likh sakta hai; assigned agent sirf apne thread par.
+// Admin/owner can write any note; an assigned agent only on their own thread.
 function requireNoteAccess(req, res, next) {
   if (isStaff(req.agent)) return next();
   const conversation = db.getConversation(req.params.id);
@@ -85,8 +85,8 @@ router.get('/auth/me', requireAuth, (req, res) => res.json({ agent: req.agent })
 
 router.get('/auth/agents', requireAuth, (req, res) => res.json({ agents: db.listAgents() }));
 
-// Deploy ke baad diagnostic: DB counts + R2 snapshot status. Is se pata chalta
-// hai ke chats/agent attribution persist ho rahi hai ya nahi.
+// Diagnostic after deploy: DB counts + R2 snapshot status. This shows whether
+// chats/agent attribution are persisting or not.
 router.get('/db-status', requireAuth, requireAdmin, async (req, res) => {
   let forced = null;
   if (req.query.snapshot === '1') {
@@ -112,13 +112,14 @@ router.get('/conversations', requireAuth, (req, res) => {
   res.json({ conversations });
 });
 
-// Kis agent ke paas kitni chats assign hain (admin/owner ka agent filter).
-// NOTE: /conversations/:id se pehle register hai warna ye us route mein chala jata.
+// How many chats are assigned to each agent (admin/owner agent filter).
+// NOTE: registered before /conversations/:id, otherwise it would be captured
+// by that route.
 router.get('/conversations/assignment-counts', requireAuth, (req, res) => {
   res.json(db.assignmentCounts());
 });
 
-// Header badge: sirf total unread (poori list ke baghair).
+// Header badge: just the total unread count (without the full list).
 router.get('/conversations/unread-total', requireAuth, (req, res) => {
   res.json({ unread: db.unreadTotal() });
 });
@@ -177,8 +178,8 @@ router.post('/conversations/:id/reply', requireAuth, async (req, res) => {
     mediaUrl: mediaUrl || null,
     replyToId: replyToId || null,
   });
-  // Realtime broadcast me bhi agent ka naam ho (owner ko "kis ne reply kiya"
-  // dikhane ke liye).
+  // Include the agent's name in the realtime broadcast too (so the owner can
+  // see "who replied").
   record.agent_name = req.agent.name || null;
 
   const full = db.getConversation(conversation.id);
@@ -186,9 +187,9 @@ router.post('/conversations/:id/reply', requireAuth, async (req, res) => {
   res.json({ ok: true, message: record, conversation: full });
 });
 
-// Sent message "edit": Meta already-sent message ko badal nahi sakta, is liye
-// corrected text naya message ban kar jata hai aur purane par "(edited)" mark
-// lag jata hai. Isse customer tak correction pahunchti hai.
+// Sent message "edit": Meta cannot change an already-sent message, so the
+// corrected text becomes a new message and the old one is marked "(edited)".
+// This way the correction reaches the customer.
 router.post('/conversations/:id/messages/:messageId/edit', requireAuth, async (req, res) => {
   const conversation = db.getConversation(req.params.id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
@@ -385,7 +386,7 @@ router.post('/conversations/:id/read', requireAuth, (req, res) => {
   const conversation = db.getConversation(req.params.id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
   const updated = db.markConversationRead(conversation.id, req.agent.id);
-  // Broadcast se doosri devices par bhi unread/red foran clear ho jata hai.
+  // The broadcast clears unread/red on other devices immediately too.
   broadcast('conversation', { conversation: updated });
   res.json({ ok: true });
 });
@@ -407,8 +408,8 @@ router.post('/conversations/:id/pin', requireAuth, (req, res) => {
 });
 
 // ------------------------------------------------------------ connections
-// Facebook / Instagram / WhatsApp / Telegram ki API credentials UI se add hoti
-// hain. Tokens DB me encrypted rehte hain (server/services/crypto.js).
+// API credentials for Facebook / Instagram / WhatsApp / Telegram are added via
+// the UI. Tokens are stored encrypted in the DB (server/services/crypto.js).
 
 const CHANNELS = ['facebook', 'instagram', 'whatsapp', 'telegram'];
 
@@ -428,9 +429,9 @@ function readConnectionInput(body) {
     accountId: String(body.account_id || '').trim(),
     token,
     verifyToken: String(body.verify_token || '').trim(),
-    // Instagram Login tokens (IGAA...) graph.instagram.com par chalte hain;
-    // Facebook Login tokens (EAA...) graph.facebook.com par. Galat host se
-    // "Cannot parse access token" aata hai, is liye token se detect karte hain.
+    // Instagram Login tokens (IGAA...) use graph.instagram.com;
+    // Facebook Login tokens (EAA...) use graph.facebook.com. The wrong host
+    // gives "Cannot parse access token", so we detect it from the token.
     apiHost:
       channel === 'telegram'
         ? 'telegram'
@@ -445,7 +446,7 @@ function readConnectionInput(body) {
     input.extra.wa_own_number = String(body.wa_own_number).replace(/\D/g, '');
   }
 
-  // Channel ke hisaab se zaroori fields
+  // Required fields by channel
   if (channel === 'facebook' && !input.accountId) {
     return { error: 'account_id (Page ID) is required for Facebook' };
   }
@@ -455,7 +456,7 @@ function readConnectionInput(body) {
   if (channel === 'whatsapp' && !input.accountId) {
     return { error: 'account_id (Phone Number ID) is required for WhatsApp' };
   }
-  // Telegram bot id getMe se khud aa jati hai - account_id optional hai.
+  // The Telegram bot id comes from getMe itself - account_id is optional.
   if (!input.token) {
     return { error: channel === 'telegram' ? 'token (Telegram bot token) is required' : 'token (access token) is required' };
   }
@@ -473,8 +474,8 @@ router.post('/connections', requireAuth, requireAdmin, async (req, res) => {
 
   let created = db.createConnection(input);
 
-  // Telegram me bot id/username token se khud mil jate hain. UI me account_id
-  // khali chhorne par bhi connection complete dikhe.
+  // In Telegram, the bot id/username come from the token itself. The
+  // connection still appears complete when account_id is left blank in the UI.
   if (created.channel === 'telegram') {
     const verified = await verifyToken('telegram', created);
     if (verified.ok && verified.id) {
@@ -500,10 +501,11 @@ router.patch('/connections/:id', requireAuth, requireAdmin, (req, res) => {
   if (body.enabled !== undefined) patch.enabled = !!body.enabled;
   if (body.verify_token !== undefined) patch.verifyToken = String(body.verify_token).trim();
 
-  // Sirf bheja gaya token replace karta hai; khaali chhorne par purana rehta hai
+  // Only a submitted token replaces the old one; leaving it blank keeps the
+  // old token.
   if (body.token) {
     patch.token = String(body.token).trim();
-    // Naya IG token aaya to API host bhi token ke type se set karo.
+    // If a new IG token arrived, set the API host from the token type too.
     if (existing.channel === 'instagram') {
       patch.apiHost = patch.token.startsWith('IGAA') ? 'instagram' : 'facebook';
     }
@@ -530,7 +532,7 @@ router.delete('/connections/:id', requireAuth, requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
-// Token verify kar ke account ka naam/ID laata hai - UI me "Test" button.
+// Verifies the token and fetches the account name/ID - the "Test" button in the UI.
 router.post('/connections/:id/verify', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const conn = db.getConnection(id);
@@ -542,30 +544,30 @@ router.post('/connections/:id/verify', requireAuth, requireAdmin, async (req, re
   res.json({ ok: true, account: result });
 });
 
-// Meta sirf public HTTPS callback maangta hai. Localhost/ngrok-free jaise
-// URLs par subscribe kaam nahi karta, is liye pehle hi rok dete hain - warna
-// Meta ka error message confuse karta hai.
+// Meta only accepts a public HTTPS callback. Subscribing with URLs like
+// localhost/ngrok-free does not work, so we reject them up front - otherwise
+// Meta's error message is confusing.
 function normalizeCallbackUrl(raw) {
   let url;
   try {
     url = new URL(String(raw).trim());
   } catch {
-    return { error: 'callback_url aik valid URL nahi hai' };
+    return { error: 'callback_url is not a valid URL' };
   }
   if (url.protocol !== 'https:') {
-    return { error: 'callback_url HTTPS hona chahiye (Meta sirf public HTTPS accept karta hai)' };
+    return { error: 'callback_url must use HTTPS (Meta only accepts public HTTPS)' };
   }
   const host = url.hostname.toLowerCase();
   if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '[::1]') {
-    return { error: 'callback_url public hona chahiye - localhost Meta ke paas nahi chalta. ngrok ya hosting use karein.' };
+    return { error: 'callback_url must be public - localhost does not work with Meta. Use ngrok or hosting.' };
   }
   if (host.endsWith('.local')) {
-    return { error: 'callback_url public hona chahiye - .local address Meta ke paas nahi chalta' };
+    return { error: 'callback_url must be public - a .local address does not work with Meta' };
   }
   return { value: url.origin + url.pathname.replace(/\/$/, '') };
 }
 
-// Meta app par webhook subscribe karwata hai.
+// Subscribes the webhook to the Meta app.
 router.post('/connections/:id/subscribe', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const conn = db.getConnection(id);
@@ -575,7 +577,7 @@ router.post('/connections/:id/subscribe', requireAuth, requireAdmin, async (req,
   if (parsed.error) return res.status(400).json({ error: parsed.error });
   const callbackUrl = parsed.value;
 
-  // Account-level pehle (page/IG ko app se link karo), phir app-level webhook
+  // Account-level first (link the page/IG to the app), then app-level webhook
   const accountResult = await subscribeAccount(conn.channel, conn);
   const hookResult = await subscribeWebhook(conn.channel, conn, callbackUrl);
 
@@ -596,7 +598,7 @@ router.post('/connections/:id/subscribe', requireAuth, requireAdmin, async (req,
   });
 });
 
-// Diagnostic: Meta par app-level aur page/IG-level webhook subscription kya hai.
+// Diagnostic: what the app-level and page/IG-level webhook subscriptions are on Meta.
 router.get('/connections/:id/webhook-status', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const conn = db.getConnection(id);
@@ -633,8 +635,8 @@ router.get('/connections/:id/webhook-status', requireAuth, requireAdmin, async (
       const r = await fetch(url);
       out.app_subscriptions = await r.json().catch(() => ({}));
 
-      // Token kis app ka hai + expire kab hoga (host mismatch / galat app
-      // diagnose karne ke liye).
+      // Which app the token belongs to and when it expires (to diagnose a
+      // host mismatch or the wrong app).
       const dbgUrl =
         `${graphUrl('facebook', 'debug_token')}` +
         `?input_token=${encodeURIComponent(conn.token)}` +
@@ -649,23 +651,23 @@ router.get('/connections/:id/webhook-status', requireAuth, requireAdmin, async (
   res.json(out);
 });
 
-// Ek short-lived USER token (Graph API Explorer se) ko long-lived page token
-// me convert karta hai, sab Facebook/Instagram connections par apply karta hai,
-// phir dono ko webhook par subscribe kar deta hai. User ko sirf ek token paste
-// karna hota hai - baqi sab server khud karta hai.
+// Converts a short-lived USER token (from Graph API Explorer) into a
+// long-lived page token, applies it to all Facebook/Instagram connections,
+// then subscribes both to the webhook. The user only has to paste one token -
+// the server does everything else.
 router.post('/connections/refresh-page-token', requireAuth, requireOwner, async (req, res) => {
   const body = req.body || {};
   const userToken = String(body.user_token || '').trim();
   if (!userToken) return res.status(400).json({ error: 'user_token required' });
   if (!config.appId || !config.appSecret) {
-    return res.status(400).json({ error: 'APP_ID / APP_SECRET server env me set nahi hai' });
+    return res.status(400).json({ error: 'APP_ID / APP_SECRET are not set in the server env' });
   }
 
   const callbackUrl =
     String(body.callback_url || '').trim() || `https://${req.get('host')}/webhook`;
 
   try {
-    // 1) short-lived user token -> long-lived user token (60 din)
+    // 1) short-lived user token -> long-lived user token (60 days)
     const exchangeUrl =
       `${graphUrl('facebook', 'oauth/access_token')}` +
       `?grant_type=fb_exchange_token` +
@@ -680,7 +682,7 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
       });
     }
 
-    // 2) user ke pages + unke long-lived page tokens
+    // 2) the user's pages + their long-lived page tokens
     const pagesUrl =
       `${graphUrl('facebook', 'me/accounts')}` +
       `?fields=id,name,access_token&limit=100` +
@@ -693,7 +695,7 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
     if (!pages.length) {
       return res.status(400).json({
         step: 'accounts',
-        error: 'Is token me koi Facebook Page nahi mila (pages_show_list permission check karein)',
+        error: 'No Facebook Page was found with this token (check the pages_show_list permission)',
       });
     }
 
@@ -703,10 +705,10 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
       pages.find((p) => p.access_token) ||
       pages[0];
     if (!page || !page.access_token) {
-      return res.status(400).json({ step: 'accounts', error: 'Page access token nahi mila' });
+      return res.status(400).json({ step: 'accounts', error: 'No Page access token was found' });
     }
 
-    // 3) Page se linked Instagram business account id nikaalo (agar hai)
+    // 3) Get the Instagram business account id linked to the Page (if any)
     let igAccountId = null;
     try {
       const igUrl =
@@ -718,10 +720,10 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
         igAccountId = igData.instagram_business_account.id;
       }
     } catch {
-      /* IG linked nahi hai to skip */
+      /* no IG account linked - skip */
     }
 
-    // 4) Sab FB/IG connections ko naye page token par shift karo
+    // 4) Move all FB/IG connections to the new page token
     const applied = [];
     for (const conn of db.listConnections()) {
       if (conn.channel === 'facebook') {
@@ -759,8 +761,8 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
       instagram_account_id: igAccountId,
       updated_connections: applied,
       subscriptions,
-      // Render env update ke liye (owner-only route). Default response me token
-      // nahi jata.
+      // For Render env updates (owner-only route). The token is not included
+      // in the default response.
       ...(body.reveal ? { page_token: page.access_token } : {}),
     });
   } catch (e) {
@@ -768,22 +770,23 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
   }
 });
 
-// Debug: Meta se aaye last webhook payloads (owner-only). Isse pata chalta hai
-// ke Instagram messages server tak pahunch rahe hain ya nahi.
+// Debug: the latest webhook payloads received from Meta (owner-only). This
+// shows whether Instagram messages are reaching the server or not.
 router.get('/webhook/events', requireAuth, requireOwner, (_req, res) => {
   res.json({ events: webhooklog.list() });
 });
 
-// Pehli se maujood (old) Facebook/Instagram conversations inbox me import karo.
-// Meta poori history nahi deta, lekin conversations list + last message
-// (snippet) mil jata hai - isi se old chats chat-column me dikhne lagti hain.
+// Import pre-existing (old) Facebook/Instagram conversations into the inbox.
+// Meta does not give the full history, but the conversation list + last
+// message (snippet) are available - that is enough for old chats to show up
+// in the chat column.
 router.post('/connections/:id/sync', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const conn = db.getConnection(id);
   if (!conn) return res.status(404).json({ error: 'Connection not found' });
   if (conn.channel === 'telegram') {
     return res.status(400).json({
-      error: 'Telegram me purani chats import nahi hoti - bot sirf naye messages receive karta hai.',
+      error: 'Old chats cannot be imported in Telegram - the bot only receives new messages.',
     });
   }
 
@@ -793,7 +796,7 @@ router.post('/connections/:id/sync', requireAuth, requireAdmin, async (req, res)
 });
 
 // -------------------------------------------------------------- admin: agents
-// Admin sirf agents bana sakta hai; admin banane ke liye owner hona zaroori hai.
+// An admin can only create agents; creating an admin requires the owner role.
 router.post('/auth/agents', requireAuth, requireAdmin, (req, res) => {
   const { name, email, password, role } = req.body || {};
   if (!name || !email || !password) return res.status(400).json({ error: 'name, email, password required' });
@@ -813,7 +816,7 @@ router.post('/auth/agents', requireAuth, requireAdmin, (req, res) => {
   res.json({ agent: db.createAgent(name, normalizedEmail, password, requestedRole) });
 });
 
-// Saved connection ko API se bhejne se pehle token chhupa do.
+// Hide the token before sending a saved connection via the API.
 function toPublic(conn) {
   if (!conn) return null;
   const list = db.listConnections();
@@ -849,8 +852,8 @@ router.patch('/auth/agents/:id', requireAuth, requireAdmin, (req, res) => {
     return res.status(403).json({ error: 'Only the owner can modify the owner account' });
   }
 
-  // Role change sirf owner kar sakta hai. Owner khud ka role nahi badal sakta
-  // (warna system bina owner ke reh jayega) aur kisi owner ko demote nahi kar sakta.
+  // Only the owner can change roles. The owner cannot change their own role
+  // (otherwise the system would have no owner) and cannot demote another owner.
   if (body.role !== undefined) {
     if (req.agent.role !== 'owner') {
       return res.status(403).json({ error: 'Only the owner can change roles' });

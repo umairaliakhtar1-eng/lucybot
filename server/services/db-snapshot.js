@@ -1,18 +1,17 @@
-// Render ka filesystem ephemeral hai — har deploy par SQLite DB reset ho jati
-// hai. Is se chats aur (khaas taur par) "kis agent ne reply kiya" ki
-// attribution har deploy par gum ho jati thi. Yeh module DB ka consistent
-// snapshot Cloudflare R2 par rakhta hai aur boot par wapas restore karta hai,
-// taake agent IDs aur chats deploy ke baad bhi zinda rahein.
+// Render's filesystem is ephemeral — the SQLite DB is reset on every deploy.
+// This used to lose chats and, especially, the attribution of which agent
+// replied. This module keeps a consistent snapshot of the DB in Cloudflare R2
+// and restores it at boot, so agent IDs and chats survive deploys.
 //
-// R2 pehle se uploads ke liye configured hai (R2_ENDPOINT, R2_ACCESS_KEY_ID,
-// R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME). Wahi bucket use hota hai.
+// R2 is already configured for uploads (R2_ENDPOINT, R2_ACCESS_KEY_ID,
+// R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME). The same bucket is used.
 //
 // Env knobs:
-//   DB_SNAPSHOT=false            -> poori tarah band
-//   DB_SNAPSHOT_MS=10000         -> check interval (sirf tab upload jab DB badli ho)
+//   DB_SNAPSHOT=false            -> completely disabled
+//   DB_SNAPSHOT_MS=10000         -> check interval (upload only when the DB changed)
 //   DB_SNAPSHOT_KEY=db/boss-lucy.db
-//   DB_RESTORE_FROM_R2=false     -> boot par restore band
-//   DB_RESTORE_ALWAYS=true       -> local DB ho tab bhi R2 snapshot se overwrite
+//   DB_RESTORE_FROM_R2=false     -> disable restore at boot
+//   DB_RESTORE_ALWAYS=true       -> overwrite even when a local DB exists
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -21,9 +20,9 @@ const config = require('../config');
 const { isR2Configured, getR2Client } = require('../lib/r2');
 
 const KEY = (process.env.DB_SNAPSHOT_KEY || 'db/boss-lucy.db').trim();
-// Render free tier par VACUUM INTO + R2 upload mehnga hai. Har 10s ki jagah
-// 30s check, aur snapshot ke darmiyan kam az kam 30s ka gap - is se live chat
-// ke doran server baar baar block nahi hota.
+// On the Render free tier, VACUUM INTO + R2 upload is expensive. Check every
+// 30s instead of 10s, with at least a 30s gap between snapshots - this keeps
+// the server from repeatedly blocking during live chats.
 const INTERVAL_MS = Math.max(3000, parseInt(process.env.DB_SNAPSHOT_MS || '30000', 10) || 30000);
 const DEBOUNCE_MS = Math.max(1000, parseInt(process.env.DB_SNAPSHOT_DEBOUNCE_MS || '10000', 10) || 10000);
 const MIN_GAP_MS = Math.max(0, parseInt(process.env.DB_SNAPSHOT_MIN_GAP_MS || '30000', 10) || 30000);
@@ -67,8 +66,8 @@ function looksLikeSqlite(buf) {
   return buf.length > 100 && buf.subarray(0, 16).toString('latin1') === SQLITE_MAGIC;
 }
 
-// Boot par (db.js require hone se PEHLE) chalta hai: agar local DB maujood
-// nahi hai to R2 se aakhri snapshot utaar kar rakh deta hai.
+// Runs at boot (BEFORE db.js is required): if there is no local DB, it
+// downloads the latest snapshot from R2 and puts it in place.
 async function restoreDbIfMissing() {
   if (process.env.DB_RESTORE_FROM_R2 === 'false') {
     return { restored: false, reason: 'DB_RESTORE_FROM_R2=false' };
@@ -95,7 +94,7 @@ async function restoreDbIfMissing() {
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, buf);
-    // Purani WAL/SHM files restored DB ke sath match nahi karti — hata do.
+    // Old WAL/SHM files do not match the restored DB — remove them.
     for (const suffix of ['-wal', '-shm']) {
       try {
         fs.unlinkSync(dest + suffix);
@@ -111,8 +110,8 @@ async function restoreDbIfMissing() {
 
 async function snapshotNow(reason = 'manual') {
   if (!enabled() || !dbModule || running) return { ok: false, reason: 'disabled or busy' };
-  // Debounced snapshots ko rate-limit karo: agar abhi 30s ke andar snapshot
-  // ho chuka hai to chhoro - interval wala check baad me upload kar dega.
+  // Rate-limit debounced snapshots: skip if a snapshot was taken within the
+  // last 30s - the interval check will upload it later.
   if (reason === 'debounced' && status.last_ok_at && Date.now() - status.last_ok_at < MIN_GAP_MS) {
     return { ok: true, skipped: true, reason: 'min gap' };
   }
@@ -121,7 +120,7 @@ async function snapshotNow(reason = 'manual') {
   const tmp = path.join(tmpDir, `snap-${process.pid}-${Date.now()}.db`);
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
-    // VACUUM INTO WAL-mode mein bhi consistent snapshot deta hai.
+    // VACUUM INTO gives a consistent snapshot even in WAL mode.
     const escaped = tmp.replace(/'/g, "''");
     dbModule.db.exec(`VACUUM INTO '${escaped}'`);
     const buf = fs.readFileSync(tmp);
@@ -152,8 +151,8 @@ async function snapshotNow(reason = 'manual') {
   }
 }
 
-// Reply / inbound ke foran baad debounced snapshot — taake deploy se pehle
-// agent attribution aur naya message R2 par pahunch jaye.
+// Debounced snapshot right after a reply/inbound message — so agent
+// attribution and the new message reach R2 before a deploy.
 function requestSnapshot() {
   if (!enabled() || !dbModule) return;
   if (pendingTimer) return;
@@ -168,11 +167,11 @@ function startAutoSnapshot(mod) {
   dbModule = mod;
   status.enabled = enabled();
   if (!enabled()) {
-    console.warn('[snapshot] R2 configured nahi ya DB_SNAPSHOT=false — DB snapshots band');
+    console.warn('[snapshot] R2 not configured or DB_SNAPSHOT=false - DB snapshots disabled');
     return;
   }
   lastChanges = totalChanges();
-  // Pehla snapshot foran — taake seed (owner/admin) bhi R2 me chala jaye.
+  // First snapshot immediately — so the seed (owner/admin) is saved to R2 too.
   snapshotNow('startup').catch(() => {});
 
   timer = setInterval(() => {
@@ -190,7 +189,7 @@ function startAutoSnapshot(mod) {
   process.on('SIGTERM', flush);
   process.on('SIGINT', flush);
 
-  console.log(`[snapshot] DB auto-snapshot ON -> r2://${process.env.R2_BUCKET_NAME}/${KEY} (har ${INTERVAL_MS}ms check)`);
+  console.log(`[snapshot] DB auto-snapshot ON -> r2://${process.env.R2_BUCKET_NAME}/${KEY} (check every ${INTERVAL_MS}ms)`);
 }
 
 function getStatus() {

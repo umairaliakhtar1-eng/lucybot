@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { api } from '../api';
 import SupportPopup from '../components/SupportPopup.jsx';
 
-// 3-dot (kebab) menu ke andar wala link. Active route highlight + unread badge.
+// Link inside the three-dot (kebab) menu. Highlights the active route and shows an unread badge.
 function MenuLink({ to, end, badge, onPick, children }) {
   return (
     <NavLink
@@ -40,12 +40,12 @@ export default function Layout() {
 
   const isStaff = user.role === 'admin' || user.role === 'owner';
 
-  // Route badalne par menu khud band ho jaye.
+  // Close the menu automatically when the route changes.
   useEffect(() => {
     setMenuOpen(false);
   }, [location.pathname]);
 
-  // Bahar click / Escape se menu band karo (desktop + mobile dono).
+  // Close the menu on an outside click or Escape (on both desktop and mobile).
   useEffect(() => {
     if (!menuOpen) return;
     function onPointerDown(e) {
@@ -76,8 +76,8 @@ export default function Layout() {
       }
     }
     fetchUnread();
-    // Pehle yahan poori 200-conversation list (75KB) har 15s par aati thi -
-    // sirf badge ke liye. Ab halka SUM query har 30s par.
+    // Previously this fetched the entire 200-conversation list (75KB) every 15s
+    // just for the badge. Now a lightweight SUM query runs every 30s.
     const t = setInterval(fetchUnread, 30000);
     return () => clearInterval(t);
   }, []);
@@ -89,7 +89,7 @@ export default function Layout() {
 
   return (
     <div className="flex h-full flex-col bg-cloud">
-      {/* Slim top bar - menu ab yahan 3-dot button ke andar hai */}
+      {/* Slim top bar - the menu is now inside the three-dot button here */}
       <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 md:px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <img

@@ -6,8 +6,8 @@ const config = require('./config');
 const { encrypt, decrypt, mask } = require('./services/crypto');
 const dbSnapshot = require('./services/db-snapshot');
 
-// Har message write ke foran baad R2 snapshot schedule karo (debounced), taake
-// agent attribution aur naya message deploy se pehle persist ho jaye.
+// Schedule an R2 snapshot (debounced) right after every message write, so
+// agent attribution and the new message are persisted before a deploy.
 function touchSnapshot() {
   try {
     dbSnapshot.requestSnapshot();
@@ -108,9 +108,9 @@ if (!msgCols.includes('sender')) {
 if (!msgCols.includes('reply_to_id')) {
   db.exec(`ALTER TABLE messages ADD COLUMN reply_to_id INTEGER`);
 }
-// "Edit" feature: Meta already-sent message ko badal nahi sakta, is liye
-// corrected text naya message ban kar jata hai aur purana message yahan mark
-// ho jata hai (UI par "(edited)" dikhta hai).
+// "Edit" feature: Meta cannot change an already-sent message, so the
+// corrected text becomes a new message and the old one is marked here
+// (shown as "(edited)" in the UI).
 if (!msgCols.includes('edited_at')) {
   db.exec(`ALTER TABLE messages ADD COLUMN edited_at INTEGER`);
 }
@@ -120,8 +120,9 @@ if (!msgCols.includes('superseded_by')) {
 if (!convCols.includes('connection_id')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN connection_id INTEGER REFERENCES connections(id)`);
 }
-// Assignment highlight: admin kisi agent ko chat assign kare to flag 1 ho jata
-// hai; jab assigned agent khud wo chat khole to 0 (tab tak list mein red rehti hai).
+// Assignment highlight: when an admin assigns a chat to an agent, the flag
+// becomes 1; when the assigned agent opens that chat themselves, it becomes 0
+// (until then it stays red in the list).
 if (!convCols.includes('assign_pending')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN assign_pending INTEGER NOT NULL DEFAULT 0`);
 }
@@ -166,10 +167,10 @@ if (!convCols.includes('deleted_by_name')) {
 }
 db.prepare(`UPDATE agents SET role = 'admin' WHERE email = ? AND role != 'owner'`).run(config.adminEmail);
 
-// Emoji/sticker messages ke sath Meta kabhi profile picture ka CDN URL
-// attachments me bhej deta hai. Wo ghalti se media_url me save ho jata tha aur
-// chat me lamba "📄 https://scontent...stp=cp0_dst-jpg..." dikhta tha. Aise
-// purane rows saaf karo (media url hi nahi tha, is liye message text rehta hai).
+// With emoji/sticker messages, Meta sometimes sends a profile picture CDN URL
+// in attachments. It used to be mistakenly saved into media_url, producing a
+// long "📄 https://scontent...stp=cp0_dst-jpg..." in chat. Clean up such old
+// rows (it was not a media URL, so the message text remains).
 try {
   const cleaned = db
     .prepare(
@@ -181,14 +182,14 @@ try {
     )
     .run();
   if (cleaned.changes) {
-    console.log(`[db] ${cleaned.changes} purane emoji/profile-pic media rows saaf kiye`);
+    console.log(`[db] cleaned ${cleaned.changes} old emoji/profile-pic media rows`);
   }
 } catch (e) {
   console.warn('[db] media cleanup skip:', e.message);
 }
 
-// Purani Instagram connections jinme Facebook Login token (EAA...) hai lekin
-// api_host 'instagram' set hai - unhe graph.facebook.com par shift karo.
+// Old Instagram connections that have a Facebook Login token (EAA...) but
+// api_host set to 'instagram' - move them to graph.facebook.com.
 try {
   const igRows = db
     .prepare("SELECT id, token_enc FROM connections WHERE channel = 'instagram' AND api_host = 'instagram'")
@@ -197,7 +198,7 @@ try {
     const token = decrypt(row.token_enc);
     if (token && !token.startsWith('IGAA')) {
       db.prepare("UPDATE connections SET api_host = 'facebook' WHERE id = ?").run(row.id);
-      console.log(`[db] Instagram connection ${row.id} ko facebook host par shift kiya`);
+      console.log(`[db] moved Instagram connection ${row.id} to the facebook host`);
     }
   }
 } catch (e) {
@@ -207,18 +208,18 @@ try {
 const now = () => Math.floor(Date.now() / 1000);
 
 // ---------------------------------------------------------------- agents
-// Admin account (owner ke neeche). Email/password config (env) se sync rehte
-// hain, taake ADMIN_EMAIL / ADMIN_PASSWORD badalne par purani DB par bhi asar
-// pade. Sirf seeded admin ko touch karte hain — owner ke banaye hue doosre
-// admins waise hi rehte hain.
+// Admin account (below the owner). Email/password stay in sync with config
+// (env), so changing ADMIN_EMAIL / ADMIN_PASSWORD also affects an existing DB.
+// We only touch the seeded admin — other admins created by the owner are left
+// as they are.
 const LEGACY_ADMIN_EMAIL = 'admin@omnichannel.local';
 
 function seedAdmin() {
   const target = findAgentByEmail(config.adminEmail) || findAgentByEmail(LEGACY_ADMIN_EMAIL);
 
   if (!target) {
-    // Koi agent hi nahi? Naya admin banao. Agar owner ne seeded admin delete
-    // kar diya ho to usay dobara zinda nahi karte.
+    // No agents at all? Create a new admin. If the owner deleted the seeded
+    // admin, do not bring it back to life.
     const any = db.prepare('SELECT id FROM agents LIMIT 1').get();
     if (any) return;
     db.prepare("INSERT INTO agents (email, name, role, password_hash) VALUES (?, ?, 'admin', ?)")
@@ -227,11 +228,11 @@ function seedAdmin() {
     return;
   }
 
-  if (target.role === 'owner') return; // owner account ko chhedna nahi
+  if (target.role === 'owner') return; // do not touch the owner account
 
   if (target.email !== config.adminEmail) {
     db.prepare('UPDATE agents SET email = ? WHERE id = ?').run(config.adminEmail, target.id);
-    console.log(`[db] Admin email update hui: ${config.adminEmail}`);
+    console.log(`[db] Admin email updated: ${config.adminEmail}`);
   }
   if (target.role !== 'admin') {
     db.prepare("UPDATE agents SET role = 'admin' WHERE id = ?").run(target.id);
@@ -240,15 +241,15 @@ function seedAdmin() {
   if (!current || !bcrypt.compareSync(config.adminPassword, current.password_hash)) {
     db.prepare('UPDATE agents SET password_hash = ? WHERE id = ?')
       .run(bcrypt.hashSync(config.adminPassword, 10), target.id);
-    console.log('[db] Admin password config se sync hua');
+    console.log('[db] Admin password synced from config');
   }
 }
 
-// Owner alag account hota hai. Agar OWNER_EMAIL wala agent pehle se hai to usko
-// owner bana dete hain, warna naya bana dete hain. Koi owner maujood ho to
-// dobara nahi banate (taake role badalne par duplicate na bane) — lekin uske
-// email/password ko config (env) ke sath sync rakhte hain, taake OWNER_EMAIL /
-// OWNER_PASSWORD badalne par purani DB par bhi asar pade.
+// The owner is a separate account. If an agent with OWNER_EMAIL already
+// exists, promote them to owner; otherwise create a new one. We do not create
+// a second owner if one already exists (to avoid duplicates when roles
+// change) — but we keep its email/password in sync with config (env), so
+// changing OWNER_EMAIL / OWNER_PASSWORD also affects an existing DB.
 function seedOwner() {
   const existingOwner = db.prepare("SELECT id, email FROM agents WHERE role = 'owner' LIMIT 1").get();
   if (existingOwner) {
@@ -259,12 +260,12 @@ function seedOwner() {
 
     if (emailFree && existingOwner.email !== config.ownerEmail) {
       db.prepare('UPDATE agents SET email = ? WHERE id = ?').run(config.ownerEmail, existingOwner.id);
-      console.log(`[db] Owner email update hui: ${config.ownerEmail}`);
+      console.log(`[db] Owner email updated: ${config.ownerEmail}`);
     }
     if (!passwordSame) {
       db.prepare('UPDATE agents SET password_hash = ? WHERE id = ?')
         .run(bcrypt.hashSync(config.ownerPassword, 10), existingOwner.id);
-      console.log('[db] Owner password config se sync hua');
+      console.log('[db] Owner password synced from config');
     }
     return;
   }
@@ -309,7 +310,7 @@ function createAgent(name, email, password, role = 'agent') {
   return findAgentById(Number(r.lastInsertRowid));
 }
 
-// Role change sirf owner karta hai (api.js mein enforce hota hai).
+// Only the owner can change roles (enforced in api.js).
 function setAgentRole(id, role) {
   const safeRole = role === 'admin' ? 'admin' : 'agent';
   db.prepare('UPDATE agents SET role = ? WHERE id = ?').run(safeRole, id);
@@ -327,13 +328,13 @@ function deleteAgent(id) {
 }
 
 // ------------------------------------------------------- connections
-// Connection = aik channel ka aik live account (page / IG account / WA number).
-// Tokens encrypt karke rakhe jate hain; UI ko sirf masked copy jata hai.
+// Connection = one live account for a channel (page / IG account / WA number).
+// Tokens are stored encrypted; the UI only receives a masked copy.
 
 const CONNECTION_FIELDS =
   'id, channel, name, app_id, account_id, api_host, extra, enabled, created_at, updated_at';
 
-// UI ke liye: secrets decrypt karke masked bhejte hain (koi token leak na ho).
+// For the UI: decrypt secrets and send masked versions (no token leaks).
 function publicConnection(row) {
   if (!row) return null;
   const token = decrypt(row.token_enc);
@@ -361,12 +362,12 @@ function publicConnection(row) {
     has_app_secret: !!appSecret,
     app_secret_masked: mask(appSecret, { head: 4, tail: 2 }),
     has_verify_token: !!verifyToken,
-    verify_token_masked: verifyToken || null, // yeh user khud banata hai, secret nahi
+    verify_token_masked: verifyToken || null, // the user creates this themselves; it is not a secret
     missing: ['token'].filter((k) => !token),
   };
 }
 
-// Server ke andar use: asli (decrypted) values.
+// For use inside the server: the real (decrypted) values.
 function resolvedConnection(row) {
   if (!row) return null;
   let extra = {};
@@ -434,8 +435,9 @@ function createConnection(input) {
   return getConnection(Number(r.lastInsertRowid));
 }
 
-// PATCH: sirf bheji hui fields update hoti hain. Token bheja gaya to replace,
-// warna purana encrypted value waise hi rehta hai (UI se masked value aata hai).
+// PATCH: only the submitted fields are updated. If a token is submitted it is
+// replaced; otherwise the old encrypted value stays as is (the UI sends back
+// a masked value).
 function updateConnection(id, patch) {
   const current = getConnectionRow(id);
   if (!current) return null;
@@ -472,8 +474,9 @@ function deleteConnection(id) {
   return db.prepare('DELETE FROM connections WHERE id = ?').run(id);
 }
 
-// Channel ka wo account jiska webhook payload is conversation se aaya.
-// Pehle account_id exact match, warna channel ka pehla enabled connection.
+// The account for this channel whose webhook payload came from this
+// conversation. First an exact account_id match, otherwise the first enabled
+// connection for the channel.
 function findConnectionForChannel(channel, accountId) {
   if (accountId) {
     const byAccount = db
@@ -487,8 +490,8 @@ function findConnectionForChannel(channel, accountId) {
   return first ? resolvedConnection(first) : null;
 }
 
-// Ye list webhook.js ko chahiye: har app secret signature verify karne ke liye,
-// aur har verify token GET handshake accept karne ke liye.
+// webhook.js needs this list: every app secret to verify signatures, and
+// every verify token to accept the GET handshake.
 function listAllVerifyTokens() {
   const tokens = db
     .prepare('SELECT verify_token_enc FROM connections WHERE enabled = 1 AND verify_token_enc IS NOT NULL')
@@ -591,7 +594,7 @@ function listConversations({ status, channel, unread, agent, limit = 200, includ
   if (unread) {
     conditions.push('c.unread > 0');
   }
-  // Agent filter: 'none' = sirf unassigned chats, warna agent id.
+  // Agent filter: 'none' = only unassigned chats, otherwise an agent id.
   if (agent && agent !== 'all') {
     if (agent === 'none') {
       conditions.push('c.assigned_agent_id IS NULL');
@@ -618,7 +621,7 @@ function listConversations({ status, channel, unread, agent, limit = 200, includ
   ).all(...params).map(mapConversation);
 }
 
-// Admin/owner ka agent-wise filter: kis agent ke paas kitni chats hain.
+// Agent-wise filter for admin/owner: how many chats each agent has.
 function assignmentCounts() {
   const agents = db
     .prepare(
@@ -636,8 +639,8 @@ function assignmentCounts() {
   return { agents, unassigned, total };
 }
 
-// Header badge ke liye halka total (poori 200-row list fetch karne ki zaroorat
-// nahi hoti). Har 15s par 75KB list ki jagah ye chhoti query chalti hai.
+// A lightweight total for the header badge (no need to fetch the whole
+// 200-row list). Every 15s this small query runs instead of the 75KB list.
 function unreadTotal() {
   const row = db.prepare('SELECT COALESCE(SUM(unread), 0) AS n FROM conversations').get();
   return Number(row.n) || 0;
@@ -670,8 +673,9 @@ function setConversationNote(id, note) {
   return getConversation(id);
 }
 
-// unread hamesha clear hota hai; assignment highlight sirf tab jab khulne wala
-// khud assigned agent ho (admin chat khole to agent ke liye red pending rahe).
+// Unread is always cleared; the assignment highlight is cleared only when the
+// reader is the assigned agent (if an admin opens the chat, it stays red/pending
+// for the agent).
 function markConversationRead(id, readerId) {
   db.prepare(
     `UPDATE conversations
@@ -837,8 +841,8 @@ function getMessage(id) {
   return mapMessage(row);
 }
 
-// Purane message ko "edited" mark karo. Naya (corrected) message alag row hota
-// hai; superseded_by us naye message ki id rakhta hai.
+// Mark the old message as "edited". The new (corrected) message is a separate
+// row; superseded_by holds the id of that new message.
 function markMessageEdited(id, supersededBy = null) {
   db.prepare('UPDATE messages SET edited_at = ?, superseded_by = ? WHERE id = ?')
     .run(now(), supersededBy, id);

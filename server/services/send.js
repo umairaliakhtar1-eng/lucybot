@@ -4,17 +4,18 @@ const config = require('../config');
 const db = require('../db');
 const { telegramApi, botUrl } = require('./telegram');
 
-// Do credential sources hain:
-//  1) UI se add ki hui connection (connections table)  -> priority
-//  2) .env fallback (purana setup, abhi bhi supported)
-// Conversation se linked connection pehle, warna channel ka pehla enabled
-// connection, phir .env.
+// There are two credential sources:
+//  1) A connection added via the UI (connections table) -> priority
+//  2) .env fallback (old setup, still supported)
+// First the connection linked to the conversation, otherwise the first enabled
+// connection for the channel, then .env.
 
 function resolveCredentials(channel, connectionId) {
   let conn = null;
   if (connectionId) conn = db.getConnection(connectionId);
 
-  // Webhook ke baad is conversation ko attach nahi hua? channel ka default lo.
+  // No connection attached to this conversation after the webhook? Use the
+  // channel default.
   if (!conn || !conn.enabled) {
     conn = db.findConnectionForChannel(channel, null) || conn;
   }
@@ -46,7 +47,7 @@ function resolveCredentials(channel, connectionId) {
     };
   }
   if (channel === 'instagram') {
-    // Facebook Login (EAA...) IG ke liye Page access token chalta hai.
+    // For Instagram via Facebook Login (EAA...), the Page access token works.
     const igToken =
       config.igAccessToken && config.igAccessToken.startsWith('IGAA')
         ? config.igAccessToken
@@ -115,8 +116,8 @@ function buildAttachmentMessage(attachment) {
   return { attachment: { type, payload: { url: attachment.url } } };
 }
 
-// Messenger aur Instagram ka send endpoint bilkul same hai ("me/messages").
-// Sirf host aur token alag hote hain.
+// The send endpoint for Messenger and Instagram is exactly the same
+// ("me/messages"). Only the host and token differ.
 async function sendMetaMessage(creds, recipientId, text, attachment) {
   if (!creds.token) return { ok: false, error: 'No access token configured for this channel' };
   const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
@@ -130,10 +131,10 @@ async function sendMetaMessage(creds, recipientId, text, attachment) {
   const result = await graphPost(host, 'me/messages', creds.token, payload);
   if (result.ok || host !== 'facebook') return result;
 
-  // Meta ka 24-hour standard window khatam ho chuka ho to normal reply (#10)
-  // reject hota hai. Dashboard se agent manual reply kar raha hai, is liye
-  // Messenger ka HUMAN_AGENT tag (7 din tak) try karte hain. Ye tag sirf
-  // Messenger par hai - Instagram par nahi bhejte.
+  // If Meta's 24-hour standard window has ended, a normal reply (#10) is
+  // rejected. An agent is replying manually from the dashboard, so we try the
+  // Messenger HUMAN_AGENT tag (valid for up to 7 days). This tag is only for
+  // Messenger - it is not sent on Instagram.
   const outsideWindow = result.code === 10 && /outside the allowed window/i.test(result.error || '');
   if (!outsideWindow) return result;
 
@@ -147,7 +148,7 @@ async function sendMetaMessage(creds, recipientId, text, attachment) {
   return {
     ...tagged,
     error:
-      `24 ghante ka reply window khatam hai aur HUMAN_AGENT tag (7 din) bhi kaam nahi kiya: ${tagged.error || result.error}`,
+      `The 24-hour reply window has ended and the HUMAN_AGENT tag (7 days) also did not work: ${tagged.error || result.error}`,
   };
 }
 
@@ -161,8 +162,8 @@ function sendInstagram(creds, igsid, text, attachment) {
   }
   if (!creds.token) return { ok: false, error: 'No Instagram access token configured' };
   const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
-  // Instagram Login (graph.instagram.com) me account id node ke aage lagta
-  // hai, FB-hosted IG me "me" kaafi hai - dono try karte hain.
+  // With Instagram Login (graph.instagram.com), the account id comes before
+  // the node; on FB-hosted IG, "me" is enough - we try both.
   if (host === 'instagram') {
     return graphPost(host, `${creds.accountId}/messages`, creds.token, {
       recipient: { id: igsid },
@@ -205,9 +206,9 @@ const TELEGRAM_MEDIA = {
   document: { method: 'sendDocument', field: 'document' },
 };
 
-// Telegram text ko JSON se bhejta hai. Media ke liye ya to public URL deta hai
-// ya local upload ko multipart me file ki tarah bhejta hai (Telegram hamare
-// server tak khud pahunch nahi sakta, is liye local file attach karni padti hai).
+// Sends Telegram text as JSON. For media, either supplies a public URL or
+// sends a local upload as a file in a multipart request (Telegram cannot reach
+// our server itself, so a local file has to be attached).
 async function sendTelegram(creds, chatId, text, attachment) {
   if (!creds.token) return { ok: false, error: 'No Telegram bot token configured' };
   const id = String(chatId);
@@ -256,8 +257,8 @@ async function sendTelegram(creds, chatId, text, attachment) {
   }
 }
 
-// channel + optional conversation ka data. Purana call signature
-// (channel, externalId, ...) bhi chal raha hai taake koi purana caller na toote.
+// channel + optional conversation data. The old call signature
+// (channel, externalId, ...) still works so no existing caller breaks.
 function dispatchSend(channelOrConversation, externalId, text, attachment) {
   let channel = channelOrConversation;
   let connectionId = null;
@@ -282,7 +283,7 @@ function dispatchSend(channelOrConversation, externalId, text, attachment) {
   }
 }
 
-// Channel ka page/IG account/WABA naam pata karne ke liye (UI me dikhane ke liye).
+// Looks up the channel's page/IG account/WABA name (to show in the UI).
 async function describeAccount(channel, connectionId) {
   const creds = resolveCredentials(channel, connectionId);
   if (!creds.token) return { ok: false, error: 'No token configured' };

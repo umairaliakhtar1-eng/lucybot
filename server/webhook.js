@@ -10,8 +10,8 @@ const { broadcast } = require('./realtime');
 
 const router = express.Router();
 
-// Secrets .env se bhi aa sakte hain aur UI-added connections se bhi. Har app
-// ki apni signature hoti hai, is liye sab accept karni padti hain.
+// Secrets can come from .env as well as from UI-added connections. Each app
+// has its own signature, so all of them have to be accepted.
 const relaxSig = process.env.WEBHOOK_SIG_RELAX === 'true';
 
 function allSecrets() {
@@ -66,15 +66,16 @@ function messageBodyFromMessagingEvent(msg) {
   return null;
 }
 
-// Messenger emoji/sticker messages ke saath kabhi kabhi profile picture ka CDN
-// URL attachments me bhej deta hai. Usay media samajh kar store karne se chat
-// me lamba "📄 https://scontent...stp=cp0_dst-jpg...&_nc_cat=1" link aa jata
-// tha. Aise URL user ki bheji hui file nahi hote.
+// Along with emoji/sticker messages, Messenger sometimes sends a profile
+// picture CDN URL in attachments. Storing it as media used to produce a long
+// "📄 https://scontent...stp=cp0_dst-jpg...&_nc_cat=1" link in the chat.
+// Such URLs are not files sent by the user.
 function looksLikeProfilePicUrl(url) {
   const value = String(url || '');
   if (!value) return false;
-  // Note: `_nc_cat` ko akela filter nahi karte - wo asli images me bhi hota
-  // hai. Profile pic ki pehchan `stp=cp0_dst-jpg` (crop) / lookaside host hai.
+  // Note: we do not filter on `_nc_cat` alone - it also appears in real
+  // images. A profile pic is identified by `stp=cp0_dst-jpg` (crop) or the
+  // lookaside host.
   return (
     /stp=cp0_dst-jpg/i.test(value) ||
     /platform-lookaside\.fbsbx\.com/i.test(value) ||
@@ -84,8 +85,8 @@ function looksLikeProfilePicUrl(url) {
 
 const MEDIA_ATTACHMENT_TYPES = new Set(['image', 'video', 'audio', 'file', 'sticker']);
 
-// Sirf wo attachments jinme waqai koi media file ho. share/template/fallback
-// jaise types ke sath sirf link ya metadata aata hai, file nahi.
+// Only attachments that actually contain a media file. Types like
+// share/template/fallback carry only a link or metadata, not a file.
 function realMessagingAttachments(msg) {
   const list = Array.isArray(msg.attachments) ? msg.attachments : [];
   return list.filter((attach) => {
@@ -108,8 +109,8 @@ async function ingestMessaging(object, event, accountId) {
   const extId = (event.sender && event.sender.id) || null;
   if (!extId) return;
 
-  // Is page/IG account ki connection dhoondo taake reply usi token se jaye.
-  // (Aik page ka token doosre page ki conversation me use nahi hoga.)
+  // Find the connection for this page/IG account so the reply uses that same
+  // token. (One page's token will not work in another page's conversation.)
   const connection = db.findConnectionForChannel(channel, accountId);
 
   let info = { name: extId, photo: null };
@@ -145,8 +146,8 @@ async function ingestMessaging(object, event, accountId) {
     }
     attachments.forEach((attach, i) => {
       const attachType = String(attach.type || '').toLowerCase();
-      // Stickers images hote hain - inhe image ki tarah render karo, warna
-      // client "📄 <url>" ki tarah dikhata hai.
+      // Stickers are images - render them like an image, otherwise the client
+      // shows them as "📄 <url>".
       const mediaType = attachType === 'sticker' ? 'image' : attachType || 'document';
       const record = db.addMessage({
         conversationId: conversation.id,
@@ -166,8 +167,8 @@ async function ingestMessaging(object, event, accountId) {
     return;
   }
 
-  // Jo attachments media nahi the (profile pic / share / fallback) unhe body
-  // se hata do - warna `[Attachment: image]` jaisa bekaar label aa jata hai.
+  // Remove attachments that were not media (profile pic / share / fallback)
+  // from the body - otherwise a useless label like `[Attachment: image]` shows up.
   let body = messageBodyFromMessagingEvent({ ...msg, attachments });
   if (body === null && rawAttachments.length) {
     const t = String(rawAttachments[0].type || '').toLowerCase();
@@ -199,8 +200,8 @@ async function ingestMessaging(object, event, accountId) {
 }
 
 function ingestWhatsApp(entry) {
-  // entry.id WABA ID hota hai, hamari connection me phone number ID stored hai.
-  // Is liye WABA id se match karne ki koshish karte hain, warna default.
+  // entry.id is the WABA ID, while our connection stores the phone number ID.
+  // So we try matching by WABA id first, then fall back to the default.
   const accountId = entry.id;
   const connection = db.findConnectionForChannel('whatsapp', accountId);
   const ownNumber = String(
@@ -253,8 +254,8 @@ function ingestWhatsApp(entry) {
 }
 
 // --------------------------------------------------------------- Telegram
-// Telegram update me message.photo/video/document etc. hote hain. Sab se bara
-// photo size last hota hai.
+// Telegram updates contain message.photo/video/document etc. The largest
+// photo size is the last one.
 function telegramMediaFromMessage(msg) {
   if (Array.isArray(msg.photo) && msg.photo.length) {
     const photo = msg.photo[msg.photo.length - 1];
@@ -330,9 +331,10 @@ function telegramMediaFromMessage(msg) {
   return null;
 }
 
-// Telegram file server se download karke apne uploads (ya R2) me save karta
-// hai. Bot token wala direct file URL browser ko nahi bhejte - token leak ho
-// jata. Fail ho to message placeholder ke sath chala jata hai.
+// Downloads a file from the Telegram server and saves it to our uploads (or
+// R2). We do not send the direct file URL containing the bot token to the
+// browser - that would leak the token. On failure, the message still goes
+// through with a placeholder.
 async function downloadTelegramMedia(token, media) {
   const info = await telegramApi(token, 'getFile', { file_id: media.fileId });
   if (!info.ok || !info.data || !info.data.file_path) {
@@ -355,7 +357,7 @@ async function downloadTelegramMedia(token, media) {
 
 async function ingestTelegram(connection, update) {
   const msg = update.message || update.channel_post;
-  if (!msg) return; // edited_message, callback_query etc. abhi ignore
+  if (!msg) return; // edited_message, callback_query etc. are ignored for now
 
   const chat = msg.chat || {};
   if (!chat.id) return;
@@ -363,7 +365,7 @@ async function ingestTelegram(connection, update) {
   const from = msg.from || {};
   const externalId = String(chat.id);
   const fromName = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '';
-  // Group me sender ka naam nahi, group ka title dikhna chahiye.
+  // In a group, show the group title rather than the sender's name.
   const contactName =
     chat.type === 'private' ? fromName || externalId : chat.title || fromName || externalId;
 
@@ -413,9 +415,9 @@ async function ingestTelegram(connection, update) {
   console.log(`[webhook] telegram <- from ${contactName}: ${body}`);
 }
 
-// Telegram webhook URL me bot token ka SHA-256 hash hota hai. DB reset hone
-// par connection id badal sakti hai, lekin token/hash same rehta hai - is liye
-// URL stable rehta hai. Har webhook par matching connection dhoondte hain.
+// The Telegram webhook URL contains a SHA-256 hash of the bot token. A DB
+// reset can change the connection id, but the token/hash stays the same - so
+// the URL stays stable. On every webhook we look up the matching connection.
 function findTelegramConnectionBySecret(secret) {
   for (const row of db.listConnections()) {
     if (row.channel !== 'telegram' || !row.enabled || !row.has_token) continue;
@@ -425,8 +427,8 @@ function findTelegramConnectionBySecret(secret) {
   return null;
 }
 
-// POST /webhook/telegram/:secret - Telegram bot updates. Secret token header
-// se verify hota hai; URL me token hash hone se multi-bot support milta hai.
+// POST /webhook/telegram/:secret - Telegram bot updates. The secret token is
+// verified via the header; the token hash in the URL provides multi-bot support.
 router.post(
   '/telegram/:secret',
   express.raw({ type: '*/*', limit: '25mb' }),
@@ -451,7 +453,7 @@ router.post(
     }
     webhooklog.add(payload, { signatureOk: true });
 
-    // Telegram ko foran 200 chahiye, warna wohi update dobara bhejta rehta hai.
+    // Telegram needs an immediate 200, otherwise it keeps resending the same update.
     res.status(200).send('OK');
 
     try {
@@ -489,7 +491,7 @@ router.post('/', express.raw({ type: ['application/json', 'application/*+json'] 
       for (const entry of payload.entry || []) ingestWhatsApp(entry);
     } else if (object === 'page' || object === 'instagram') {
       for (const entry of payload.entry || []) {
-        // entry.id = page ID ya IG account ID: is se sahi connection milti hai
+        // entry.id = page ID or IG account ID: this gives us the right connection
         const accountId = entry.id;
         entry.messaging = entry.messaging || [];
         for (const event of entry.messaging) {

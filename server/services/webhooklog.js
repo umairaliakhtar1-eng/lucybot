@@ -1,8 +1,8 @@
-// Recent webhook payloads ka chhota in-memory ring buffer.
+// A small in-memory ring buffer of recent webhook payloads.
 //
-// Meta se messages aa rahe hain ya nahi - yeh debug karne ke liye. Render ke
-// logs tak har waqt pahunch nahi hoti, is liye owner-only API se last events
-// dekhe ja sakte hain. Server restart par khali ho jata hai (kaafi hai).
+// Used to debug whether messages are arriving from Meta. Render logs are not
+// always accessible, so the latest events can be viewed via an owner-only API.
+// It is cleared on server restart (which is fine).
 
 const MAX_EVENTS = 50;
 const events = [];
@@ -11,7 +11,7 @@ function add(payload, extra = {}) {
   try {
     const p = payload || {};
 
-    // Telegram update ka shape Meta se bilkul alag hai.
+    // Telegram updates have a completely different shape from Meta's.
     if (p.update_id !== undefined) {
       const m = p.message || p.edited_message || p.channel_post || {};
       events.unshift({
@@ -54,7 +54,7 @@ function add(payload, extra = {}) {
     });
     if (events.length > MAX_EVENTS) events.length = MAX_EVENTS;
   } catch {
-    /* logging kabhi fail na ho */
+    /* logging must never fail */
   }
 }
 

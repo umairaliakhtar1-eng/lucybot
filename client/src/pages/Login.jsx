@@ -19,7 +19,7 @@ export default function Login() {
       const agent = await login(email, password);
       navigate(agent.role === 'agent' ? '/my-chats' : '/inbox');
     } catch (err) {
-      setError(err.message || 'Login failed. Please try again. / 登录失败，请重试。');
+      setError(err.message || 'Login failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -41,14 +41,12 @@ export default function Login() {
         </h1>
         <p className="mb-6 text-center text-sm text-slate-400">
           Facebook · Instagram · WhatsApp · Telegram Support Dashboard
-          <br />
-          支持仪表盘
         </p>
         <form onSubmit={handleSubmit} className="space-y-4">
           <input
             className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-slate-800 placeholder-slate-400 outline-none focus:border-lemon"
             type="email"
-            placeholder="Email / 邮箱"
+            placeholder="Email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
@@ -56,7 +54,7 @@ export default function Login() {
           <input
             className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-slate-800 placeholder-slate-400 outline-none focus:border-lemon"
             type="password"
-            placeholder="Password / 密码"
+            placeholder="Password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -67,7 +65,7 @@ export default function Login() {
             disabled={loading}
             className="w-full rounded-lg bg-gradient-to-br from-brand to-lemon py-2.5 font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
           >
-            {loading ? 'Logging in... / 登录中...' : 'Login / 登录'}
+            {loading ? 'Logging in...' : 'Login'}
           </button>
         </form>
       </div>

@@ -4,17 +4,17 @@ One dashboard where Facebook Page, Instagram DM, WhatsApp, and Telegram messages
 
 ## Tech
 
-- **Backend**: Node.js (Express) + SQLite (built-in `node:sqlite`, koi DB install nahi)
+- **Backend**: Node.js (Express) + SQLite (built-in `node:sqlite`, no DB install needed)
 - **Frontend**: React + Vite
-- **Realtime**: Server-Sent Events (messages turant aate hain)
-- **Auth**: JWT (agents ke liye alag logins)
-- **Token storage**: AES-256-GCM encrypted (DB me)
+- **Realtime**: Server-Sent Events (messages arrive instantly)
+- **Auth**: JWT (separate logins for agents)
+- **Token storage**: AES-256-GCM encrypted (in the DB)
 
 ## Requirement
 
 - Node.js **>= 22** (tested on 24)
-- [ngrok](https://ngrok.com) ya koi public HTTPS URL (Meta webhook ke liye)
-- Meta Developer account + App (banned? nahi — free)
+- [ngrok](https://ngrok.com) or any public HTTPS URL (for the Meta webhook)
+- Meta Developer account + App (not banned — free)
 
 ## Quick start
 
@@ -22,14 +22,14 @@ One dashboard where Facebook Page, Instagram DM, WhatsApp, and Telegram messages
 # 1) dependencies
 npm install
 
-# 2) env file banao (optional - ab tokens UI se bhi add hote hain)
+# 2) create the env file (optional - tokens can also be added from the UI now)
 copy .env.example .env      # Windows
 
 # 3) server + client
 npm run dev:server          # terminal 1 - backend (port 4000)
 npm run dev:client          # terminal 2 - frontend (port 5173)
 
-# ya sirf production build wala UI (production - ek hi port)
+# or just the production build UI (production - single port)
 npm run build
 npm start                   # http://localhost:4000
 ```
@@ -42,283 +42,283 @@ Login:
 
 ---
 
-## Channels page — API keys add karna (recommended tareeqa)
+## Channels page — adding API keys (recommended method)
 
-`.env` chherne ki zaroorat nahi. Login ke baad sidebar se **Channels** kholein:
+No need to touch `.env`. After logging in, open **Channels** from the sidebar:
 
-1. Facebook / Instagram / WhatsApp tab chunein
-2. Naam, account ID aur access token bhar dein
-3. **Add connection** dabayein
-4. **Test token** se verify karein ke token aur account ID sahi hain
-5. **Subscribe on Meta** se webhook khud subscribe karwa dein
+1. Choose the Facebook / Instagram / WhatsApp tab
+2. Fill in the name, account ID, and access token
+3. Click **Add connection**
+4. Use **Test token** to verify that the token and account ID are correct
+5. Use **Subscribe on Meta** to subscribe the webhook automatically
 
-Har channel ki **kai** connections ban sakti hain — alag alag pages, alag IG
-accounts, alag WhatsApp numbers. Inbox mein sab aik jagah aate hain, aur har
-conversation usi connection se reply bhejti hai jis page/number se aayi thi.
+You can create **multiple** connections for each channel — different Pages,
+different IG accounts, different WhatsApp numbers. All of them appear in one
+place in the Inbox, and each conversation replies through the connection for the
+Page/number it came from.
 
-### Purani (old) conversations import — "Old chats sync"
+### Importing old conversations — "Old chats sync"
 
-Webhook se sirf **naye** messages aate hain. Meta poori message history ki API
-nahi deta, lekin Facebook/Instagram account ki **conversations list + har thread
-ke latest messages (20 tak)** ka import zaroor hota hai. Inhe import karne ke
-liye:
+Only **new** messages arrive through the webhook. Meta does not provide an API
+for the full message history, but you can import the **conversation list + the
+latest messages (up to 20) of each thread** for a Facebook/Instagram account.
+To import them:
 
-1. **Channels** page kholein
-2. Facebook/Instagram connection par **"Old chats sync"** button dabayein
-3. Chats inbox mein aa jati hain — contact naam, latest messages, aur sahi
-   connection ke saath
+1. Open the **Channels** page
+2. Click the **"Old chats sync"** button on the Facebook/Instagram connection
+3. The chats appear in the Inbox — with contact names, latest messages, and the
+   correct connection
 
-- Har thread ke **latest messages ka content** import hota hai (direction
-  inbound/outbound sahi se, original timestamps ke saath). Meta ki limit:
-  **sirf 20 sab se naye messages** ka content milta hai — 20 se purani messages
-  ka content API ko nahi diya jata ("message has been deleted"). Ye Meta ki
-  policy hai, is ka koi workaround nahi.
-- Dobara sync kartay hain to **duplicate nahi** banta (meta_id se dedupe)
-- Imported chats **unread=0** rakhti hain (ye purani batcheet hai jo ab dekh
-  rahe hain — naye webhook messages normal unread rakhte hain)
-- **WhatsApp** par history API hai hi nahi — wahan sirf naye messages aate hain
+- The **content of the latest messages** of each thread is imported (with
+  inbound/outbound direction and original timestamps preserved). Meta's limit:
+  content is available for **only the 20 newest messages** — content of older
+  messages is not returned by the API ("message has been deleted"). This is
+  Meta's policy, and there is no workaround.
+- Running sync again does **not** create duplicates (dedupe by meta_id)
+- Imported chats keep **unread=0** (these are old conversations you are now
+  viewing — new webhook messages remain unread as usual)
+- **WhatsApp** has no history API — only new messages arrive there
 
-### Tokens secure hain
+### Tokens are secure
 
-- Tokens database me **AES-256-GCM** se encrypt hote hain (key `JWT_SECRET` se
-  derive hoti hai), plain text me kabhi nahi likhe jate.
-- API har baar sirf **masked** token bhejta hai (`EAABwz••••fXYZ`). Poora token
-  browser ko kabhi nahi jata — sirf wo jagah likh sakte hain jahan pehle se
-  maujood hai.
-- Sirf **admin** aur **owner** role connections dekh/edit kar sakte hain.
+- Tokens are encrypted in the database with **AES-256-GCM** (the key is derived
+  from `JWT_SECRET`) and are never written in plain text.
+- The API always sends only a **masked** token (`EAABwz••••fXYZ`). The full token
+  never reaches the browser — you can only write to the field where it is
+  already present.
+- Only users with the **admin** or **owner** role can view/edit connections.
 
-> ⚠️ `JWT_SECRET` production me strong aur **stable** rakhna zaroori hai. Agar
-  aap ise change karte hain to purane encrypted tokens decrypt nahi honge aur
-  un channels ko dobara add karna parega.
+> ⚠️ In production, `JWT_SECRET` must be strong and **stable**. If you change it,
+> existing encrypted tokens cannot be decrypted and you will have to add those
+> channels again.
 
-### Webhook ke liye public URL
+### Public URL for the webhook
 
-`Subscribe on Meta` sirf tab kaam karta hai jab server ka **public HTTPS URL**
-ho — `localhost` par Meta request nahi bhej sakta. Local development ke liye:
+`Subscribe on Meta` only works when the server has a **public HTTPS URL** — Meta
+cannot send requests to `localhost`. For local development:
 
 ```bash
 ngrok http 4000
-# mil jayega: https://xxxx.ngrok-free.app
+# you will get: https://xxxx.ngrok-free.app
 ```
 
-Us URL ka `/webhook` suffix laga kar Channels page ke "Webhook callback URL"
-mein daalein, phir **Subscribe on Meta** dabayein. Server khud:
+Add the `/webhook` suffix to that URL and enter it in the "Webhook callback URL"
+field on the Channels page, then click **Subscribe on Meta**. The server itself:
 
-1. Page/IG ko app se link karta hai (`/subscribed_apps`)
-2. App ka webhook `/webhook` par set karta hai (`messages` field ke saath)
+1. Links the Page/IG to the app (`/subscribed_apps`)
+2. Sets the app's webhook at `/webhook` (with the `messages` field)
 
-Callback URL aur Verify token dono wahi dene hain jo aap UI mein likh rahe hain.
+Both the callback URL and the Verify token must be the same as what you enter in the UI.
 
 ---
 
-## Purana tareeqa — `.env` se connect karna (ab bhi chalta hai)
+## Old method — connecting via `.env` (still works)
 
-UI wala tareeqa behtar hai, lekin `.env` fallback bhi supported hai. Ab ek
-**auto-bootstrap** bhi hai: server start par agar `.env` mein token/account hain
-aur us channel+account ki koi connection DB mein nahi, to wahan se connection
-khud ban jati hai.
+The UI method is better, but the `.env` fallback is still supported. There is
+also **auto-bootstrap**: on server start, if `.env` contains a token/account and
+no connection for that channel+account exists in the DB, the connection is
+created automatically from it.
 
-> Agar aapne pehle sirf `.env` use kiya tha, to pehla restart connection bana
-> dega. Uske baad Channels page par connection dikhegi aur wahan se **Old
-> chats sync** button dabakar purani FB/IG chats import kar saktay hain.
+> If you previously used only `.env`, the first restart will create the
+> connection. After that, it will appear on the Channels page, where you can
+> click the **Old chats sync** button to import old FB/IG chats.
 >
-> **Import ab auto nahi chalta** — bohat saari conversations aik saath padhne
-> par Meta ka rate-limit block ho jata hai (jo kuch ghanton baad khud khul
-> jata hai; data pehle se mehfooz hota hai). Is liye sync sirf manual button
-> se hota hai, har page ke beech halka gap rakh kar, aur agar Meta block kare
-> to poori sync foran ruk jati hai — rozana naye messages webhook se aate
-> hain, unke liye sync ki zaroorat nahi.
+> **Import no longer runs automatically** — reading too many conversations at
+> once makes Meta's rate limit block the request (it clears on its own after a
+> few hours; existing data is already safe). For this reason, sync only runs
+> from the manual button, with a short gap between pages, and if Meta blocks it
+> the whole sync stops immediately — new daily messages arrive via the webhook,
+> so they do not need syncing.
 
 ---
 
-## 1) Facebook Messenger connect
+## 1) Connect Facebook Messenger
 
-### a. Token lo (long-lived, zaroori)
+### a. Get a token (long-lived, required)
 
-1. [developers.facebook.com](https://developers.facebook.com/) → apna App → **Tools > Graph API Explorer**
-2. App select karo, permission `pages_messaging`, `pages_show_list`, `pages_read_engagement`
-3. Token generate karne ke liye `Get Token > Page Access Token` apni page choose karo
-4. Short token hai (1 ghante ka) — us ko **long-lived** (60 din) banao:
+1. [developers.facebook.com](https://developers.facebook.com/) → your App → **Tools > Graph API Explorer**
+2. Select the app and the permissions `pages_messaging`, `pages_show_list`, `pages_read_engagement`
+3. To generate a token, choose `Get Token > Page Access Token` and select your Page
+4. It is a short-lived token (1 hour) — convert it to a **long-lived** token (60 days):
 
 ```
 GET https://graph.facebook.com/v21.0/oauth/access_token?grant_type=fb_exchange_token&client_id=YOUR_APP_ID&client_secret=YOUR_APP_SECRET&fb_exchange_token=SHORT_LIVED_TOKEN
 ```
 
-5. `.env` mein daalo:
+5. Put this in `.env`:
 
 ```
 PAGE_ACCESS_TOKEN=<long_lived_token>
 PAGE_ID=<your_page_id>
 APP_SECRET=<your_app_secret>
-VERIFY_TOKEN=koi_bhi_apna_secret
+VERIFY_TOKEN=any_secret_of_your_choice
 ```
 
-### b. Webhook subscribe karo
+### b. Subscribe the webhook
 
-1. **Public URL chahiye** — us waqt ke liye ngrok:
+1. **A public URL is required** — ngrok for the time being:
 
 ```bash
 ngrok http 4000
-# mil jayega: https://xxxx.ngrok-free.app  -> webhook URL = https://xxxx.ngrok-free.app/webhook
+# you will get: https://xxxx.ngrok-free.app  -> webhook URL = https://xxxx.ngrok-free.app/webhook
 ```
 
 2. Meta App → **Webhooks** → **Add callback URL**:
    - Callback URL: `https://xxxx.ngrok-free.app/webhook`
-   - Verify token: `.env` ka `VERIFY_TOKEN` (yehi likhna jo aapne .env mein set kiya)
+   - Verify token: the `VERIFY_TOKEN` from `.env` (enter exactly what you set in .env)
 
-3. **Facebook** tab → apni Page subscribe karo, field **`messages`** select kar ke **Verify and save**.
+3. **Facebook** tab → subscribe your Page, select the **`messages`** field, then click **Verify and save**.
 
-> Har baar jab `.env` mein VERIFY_TOKEN badalna ho, Meta par bhi wahi token DENA zaroori hai.
+> Whenever you change VERIFY_TOKEN in `.env`, you must also set the same token on Meta.
 
 ### c. Test
 
-- Messenger se apni page ko message karo → dashboard mein conversation aa jayegi.
-- Reply bhejoge to wahi likh kar send hoga.
+- Send a message to your Page from Messenger → the conversation will appear in the dashboard.
+- When you send a reply, it will be sent as that Page.
 
 ---
 
-## 2) Instagram DM connect (optional)
+## 2) Connect Instagram DM (optional)
 
-1. Page access pe Panth pe `instagram_basic` + `instagram_manage_messages` permissions App se
-2. Instagram account apne Meta App ke Business Portfolio se link karein
-3. Graph API Explorer → **Instagram Graph API** → `Get Token` → Instagram account choose karke
-   permanent token copy karo → `.env` ka `IG_ACCESS_TOKEN`
-4. Meta App → **Webhooks → Instagram** → callback URL same (`/webhook`) + verify token
-   → field **`messages`** subscribe
+1. With Page access, add the `instagram_basic` + `instagram_manage_messages` permissions to the App
+2. Link the Instagram account to your Meta App's Business Portfolio
+3. Graph API Explorer → **Instagram Graph API** → `Get Token` → choose the Instagram account,
+   copy the permanent token → put it in `.env` as `IG_ACCESS_TOKEN`
+4. Meta App → **Webhooks → Instagram** → same callback URL (`/webhook`) + verify token
+   → subscribe to the **`messages`** field
 
 ---
 
-## 3) WhatsApp connect (optional)
+## 3) Connect WhatsApp (optional)
 
 1. [developers.facebook.com](https://developers.facebook.com/) → App → **WhatsApp** product
-   → **Get started** → phone number verify karo
-2. Milenge: `Phone number ID`, `WABA ID`, aur **Access token** → `.env`:
+   → **Get started** → verify your phone number
+2. You will get: `Phone number ID`, `WABA ID`, and an **Access token** → put them in `.env`:
 
 ```
 WA_ACCESS_TOKEN=<token>
 WA_PHONE_NUMBER_ID=<phone_number_id>
-WA_OWN_NUMBER=<apna_number_without_+55 e.g. 15551234567>
+WA_OWN_NUMBER=<your_number_without_+55 e.g. 15551234567>
 ```
 
-3. Meta App → **Webhooks → WhatsApp** → callback URL same + verify token → subscribe
-   (WhatsApp Business Account select karo, field `messages`)
+3. Meta App → **Webhooks → WhatsApp** → same callback URL + verify token → subscribe
+   (select the WhatsApp Business Account, field `messages`)
 
 ---
 
-## 4) Telegram connect (optional)
+## 4) Connect Telegram (optional)
 
-1. Telegram me [@BotFather](https://t.me/BotFather) ko open karo → `/newbot` → naam/username do
-2. BotFather se **bot token** copy karo (`123456789:AA...`)
-3. Dashboard → **Channels** → **Telegram** tab → bot token paste karke **Add connection**
-4. Connection card par **Set Telegram webhook** dabao (public HTTPS URL, e.g. Render URL)
-5. Apne bot ko Telegram me `/start` bhejo — chat Inbox me aa jayegi aur wahan se reply bhej sakte ho
+1. Open [@BotFather](https://t.me/BotFather) in Telegram → `/newbot` → provide a name/username
+2. Copy the **bot token** from BotFather (`123456789:AA...`)
+3. Dashboard → **Channels** → **Telegram** tab → paste the bot token and click **Add connection**
+4. Click **Set Telegram webhook** on the connection card (public HTTPS URL, e.g. Render URL)
+5. Send `/start` to your bot in Telegram — the chat will appear in the Inbox and you can reply from there
 
-> Render par DB reset hone se connection delete ho jati hai. Permanent setup ke liye
-> Render env me `TELEGRAM_BOT_TOKEN=<bot token>` add kar dein — server start par
-> connection khud ban jayegi aur webhook URL (token hash) same rehne ki wajah se
-> dobara subscribe karne ki zaroorat nahi padegi.
+> When the DB resets on Render, the connection is deleted. For a permanent setup,
+> add `TELEGRAM_BOT_TOKEN=<bot token>` to the Render env — on server start the
+> connection will be created automatically, and because the webhook URL (token
+> hash) stays the same, you will not need to subscribe again.
 
 ---
 
 ## Roles
 
-Teen roles hain — **owner** > **admin** > **agent**:
+There are three roles — **owner** > **admin** > **agent**:
 
-| Kaam | Owner | Admin | Agent |
+| Task | Owner | Admin | Agent |
 |---|---|---|---|
-| Inbox / assign / notes | ✅ | ✅ | sirf apni assigned chat |
+| Inbox / assign / notes | ✅ | ✅ | only their assigned chats |
 | Channels / connections | ✅ | ✅ | ❌ |
-| Naya agent banana | ✅ | ✅ | ❌ |
-| **Naya admin banana** | ✅ | ❌ | ❌ |
-| Admin ko promote/demote karna | ✅ | ❌ | ❌ |
-| Admin delete karna | ✅ | ❌ | ❌ |
-| Agent delete karna | ✅ | ✅ | ❌ |
+| Create a new agent | ✅ | ✅ | ❌ |
+| **Create a new admin** | ✅ | ❌ | ❌ |
+| Promote/demote an admin | ✅ | ❌ | ❌ |
+| Delete an admin | ✅ | ❌ | ❌ |
+| Delete an agent | ✅ | ✅ | ❌ |
 
 - Owner account is created from `.env` (`OWNER_EMAIL`, `OWNER_PASSWORD`, `OWNER_NAME`) and cannot be deleted or demoted via API.
-- Admin sirf agents manage karta hai; admins sirf owner bana sakta hai.
-- Har agent ka apna login banta hai. Conversations assign karo, status
-  Open/Pending/Resolved rakho, aur unread count har channel ke liye alag hai.
+- Admins only manage agents; only the owner can create admins.
+- Each agent gets their own login. Assign conversations, set the status to
+  Open/Pending/Resolved, and the unread count is separate for each channel.
 
 ## API (short)
 
-| Method | Endpoint | Kaam |
+| Method | Endpoint | Task |
 |---|---|---|
-| POST | `/webhook` | Meta ke saare channel events yahan aate hain |
-| POST | `/webhook/telegram/:secret` | Telegram bot updates (secret = token ka hash) |
+| POST | `/webhook` | All Meta channel events arrive here |
+| POST | `/webhook/telegram/:secret` | Telegram bot updates (secret = hash of the token) |
 | GET | `/webhook?hub.verify_token=…` | Meta subscription verification |
 | POST | `/api/auth/login` | agent login → JWT |
 | GET | `/api/conversations?channel=&status=` | inbox list |
 | GET | `/api/conversations/:id` | thread |
-| POST | `/api/conversations/:id/reply` | reply bhejo |
-| POST | `/api/conversations/:id/status` | status badlo |
-| POST | `/api/conversations/:id/assign` | agent assign |
+| POST | `/api/conversations/:id/reply` | send a reply |
+| POST | `/api/conversations/:id/status` | change status |
+| POST | `/api/conversations/:id/assign` | assign an agent |
 | GET | `/api/connections` | channels list (admin/owner, tokens masked) |
-| POST | `/api/connections` | nayi connection add karo (admin/owner) |
-| PATCH | `/api/connections/:id` | connection update (admin/owner) |
-| DELETE | `/api/connections/:id` | connection delete (admin/owner) |
-| POST | `/api/connections/:id/verify` | token verify karo (admin/owner) |
-| POST | `/api/connections/:id/subscribe` | Meta par webhook subscribe (admin/owner) |
-| POST | `/api/connections/:id/sync` | purani conversations import karo (admin/owner) |
-| POST | `/api/auth/agents` | naya agent banao (admin/owner); admin banane ke liye owner |
-| PATCH | `/api/auth/agents/:id` | photo ya role update (role sirf owner) |
-| DELETE | `/api/auth/agents/:id` | agent delete (admin/owner), admin delete sirf owner |
+| POST | `/api/connections` | add a new connection (admin/owner) |
+| PATCH | `/api/connections/:id` | update connection (admin/owner) |
+| DELETE | `/api/connections/:id` | delete connection (admin/owner) |
+| POST | `/api/connections/:id/verify` | verify token (admin/owner) |
+| POST | `/api/connections/:id/subscribe` | subscribe webhook on Meta (admin/owner) |
+| POST | `/api/connections/:id/sync` | import old conversations (admin/owner) |
+| POST | `/api/auth/agents` | create a new agent (admin/owner); owner to create an admin |
+| PATCH | `/api/auth/agents/:id` | update photo or role (role: owner only) |
+| DELETE | `/api/auth/agents/:id` | delete an agent (admin/owner), delete an admin: owner only |
 | GET | `/api/stream` | SSE realtime |
 
 ## Database backup
 
-- Har **server-start** par `data/backups/` folder mein SQLite ki consistent copy
-  banti hai: `boss-lucy-YYYYMMDD-HHmmss.db` (WAL-data samet, `VACUUM INTO`
-  se — is liye state chala raha ho tab bhi backup durust hoti hai)
-- Sirf **aakhri 10** backups rakhti hai (`BACKUP_KEEP` se badal sakte ho),
-  purane khud delete ho jate hain
-- Backup recover karne ke liye bas purani file ko `data/boss-lucy.db` par
-  waapas rakh do (server band kar ke) ya seedha khol ke data dekh lo.
-- `.env` se:
+- On every **server start**, a consistent copy of SQLite is created in the
+  `data/backups/` folder: `boss-lucy-YYYYMMDD-HHmmss.db` (including WAL data,
+  via `VACUUM INTO` — so the backup is valid even while the database is in use)
+- Keeps only the **last 10** backups (change with `BACKUP_KEEP`); older ones are
+  deleted automatically
+- To recover a backup, just put the old file back at `data/boss-lucy.db` (with
+  the server stopped) or open it directly to view the data.
+- From `.env`:
   ```
   BACKUP_DIR=data/backups
   BACKUP_KEEP=10
   ```
 
-## Deploy ke baad data bachana (R2 snapshot)
+## Preserving data after deploy (R2 snapshot)
 
-Render (free) ka filesystem ephemeral hai — har deploy par SQLite DB reset ho
-jati hai. Is se chats aur **agent attribution** (kaun se agent ne reply kiya)
-gum ho jati thi. Ab DB khud-ba-khud Cloudflare R2 par snapshot hoti hai aur
-server start par wapas restore ho jati hai:
+Render (free) has an ephemeral filesystem — the SQLite DB resets on every
+deploy. This used to lose chats and **agent attribution** (which agent replied).
+Now the DB is snapshotted to Cloudflare R2 automatically and restored on server
+start:
 
-- Jab bhi DB badalti hai (message, reply, edit, connection change), ~10s ke
-  andar `r2://<bucket>/db/boss-lucy.db` par consistent snapshot chala jata hai
-- Server start par agar local DB maujood nahi hai to wahi snapshot restore hota
-  hai — **is liye agent IDs aur chats deploy ke baad bhi rehte hain**
-- R2 wahi bucket use hota hai jo uploads ke liye configured hai
+- Whenever the DB changes (message, reply, edit, connection change), a
+  consistent snapshot is written to `r2://<bucket>/db/boss-lucy.db` within ~10s
+- On server start, if the local DB is absent, that snapshot is restored —
+  **so agent IDs and chats survive deploys**
+- R2 uses the same bucket that is configured for uploads
   (`R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`)
-- Manual check/force: `GET /api/db-status` (admin/owner) aur
+- Manual check/force: `GET /api/db-status` (admin/owner) and
   `GET /api/db-status?snapshot=1`
 - Env knobs:
   ```
   DB_SNAPSHOT_MS=10000          # check interval
   DB_SNAPSHOT_KEY=db/boss-lucy.db
-  DB_SNAPSHOT=false             # snapshots band
-  DB_RESTORE_FROM_R2=false      # boot par restore band
-  DB_RESTORE_ALWAYS=true        # local DB ho tab bhi R2 se overwrite
+  DB_SNAPSHOT=false             # disable snapshots
+  DB_RESTORE_FROM_R2=false      # disable restore on boot
+  DB_RESTORE_ALWAYS=true        # overwrite from R2 even if a local DB exists
   ```
 
-> Pehli dafa deploy par R2 me snapshot nahi hota, is liye purani chats Meta se
-> sync hoti hain — un purane messages ki agent attribution Meta ke paas nahi
-> hoti, is liye woh `Agent #—` dikha sakte hain. Us ke baad ke sab replies
-> permanently save hote hain.
+> On the first deploy there is no snapshot in R2, so old chats are synced from
+> Meta — Meta does not have agent attribution for those old messages, so they
+> may show `Agent #—`. All replies after that are saved permanently.
 
 ## Security notes
 
-- `.env` kabhi kisi ke saath share nahi karna (gitignored hai)
-- Page token ko long-lived user token se generate karo — app Live hone par ye
-  **never-expiring** hota hai. Short token 24 ghante/60 din mein expire ho jata hai.
-- Facebook 24 ghante ka standard reply window enforce karta hai. Purani thread
-  par reply (#10 "outside the allowed window") ke liye bot automatically
-  `HUMAN_AGENT` tag (7 din) try karta hai — isse sirf manual agent reply allowed
-  hai, promotional content nahi. 7 din se purani thread par Meta reply block karta hai.
-- `APP_SECRET` set karo taake webhook signature verify ho (extra protection)
-- Production: `JWT_SECRET` strong rakhna, owner aur admin passwords zoroor change karna
-- `JWT_SECRET` badalne par DB ke purane encrypted tokens unlock nahi honge —
-  un channels ko dobara add karna parega
-- Tokens sirf admin/owner role dekh/edit kar sakta hai, aur API masked copy bhejti hai
+- Never share `.env` with anyone (it is gitignored)
+- Generate the Page token from a long-lived user token — once the app is Live,
+  it is **never-expiring**. Short tokens expire within 24 hours/60 days.
+- Facebook enforces a standard 24-hour reply window. To reply on an old thread
+  (#10 "outside the allowed window"), the bot automatically tries the
+  `HUMAN_AGENT` tag (7 days) — this allows only manual agent replies, not
+  promotional content. Meta blocks replies on threads older than 7 days.
+- Set `APP_SECRET` so the webhook signature can be verified (extra protection)
+- Production: keep `JWT_SECRET` strong, and you must change the owner and admin passwords
+- If you change `JWT_SECRET`, old encrypted tokens in the DB cannot be unlocked —
+  you will have to add those channels again
+- Only the admin/owner role can view/edit tokens, and the API sends a masked copy.

@@ -1,20 +1,20 @@
-// `.env` fallback tokens se DB connections auto-seed karta hai.
+// Auto-seeds DB connections from the `.env` fallback tokens.
 //
-// Pehle app sirf .env tokens (PAGE_ACCESS_TOKEN, IG_ACCESS_TOKEN) se chalti
-// thi — ab DB-first hai. Purane setups ka data na khoye, is liye server start
-// par agar .env mein token/account hain aur us channel+account wali koi
-// connection DB mein maujood nahi, to wahan se ek connection bana diya jata
-// hai. User phir UI mein dekh/change/delete kar sakta hai.
+// The app used to run only on .env tokens (PAGE_ACCESS_TOKEN, IG_ACCESS_TOKEN)
+// — now it is DB-first. So that older setups do not lose their data, on server
+// start, if .env has a token/account but no connection for that channel+account
+// exists in the DB, one is created from it. The user can then view/change/delete
+// it in the UI.
 //
-// Idempotent: agar connection already hai (kisi kaam se bani ho) to duplicate
-// nahi banati.
+// Idempotent: if the connection already exists (however it was created), no
+// duplicate is made.
 
 const config = require('../config');
 const db = require('../db');
 const { graphUrl } = require('./send');
 const { telegramApi } = require('./telegram');
 
-// Account ka naam/screen-name nikaalta hai (best-effort — fail ho to fallback).
+// Looks up the account's name/screen-name (best-effort — falls back on failure).
 async function resolveAccountLabel(channel, accountId, token, fallback, apiHost) {
   try {
     const host = apiHost || (channel === 'instagram' ? 'instagram' : 'facebook');
@@ -28,7 +28,7 @@ async function resolveAccountLabel(channel, accountId, token, fallback, apiHost)
   }
 }
 
-// Candidate sources (.env se sirf, DB connections wahan nahi ginte).
+// Candidate sources (from .env only, DB connections do not count here).
 function envCandidates() {
   const out = [];
   if (config.pageAccessToken && config.pageId) {
@@ -44,10 +44,10 @@ function envCandidates() {
     });
   }
   if (config.igAccountId) {
-    // Instagram messaging via Facebook Login me Page access token hi chalta hai
-    // (Instagram Login wale IGAA... tokens alag hote hain). Is liye agar IG
-    // token EAA... hai to PAGE_ACCESS_TOKEN ko priority do - dono channels ek
-    // hi app/token se chalenge.
+    // Instagram messaging via Facebook Login uses the Page access token
+    // (Instagram Login IGAA... tokens are different). So if the IG token is
+    // EAA..., give PAGE_ACCESS_TOKEN priority - both channels will then run on
+    // the same app/token.
     const igToken =
       config.igAccessToken && config.igAccessToken.startsWith('IGAA')
         ? config.igAccessToken
@@ -90,7 +90,7 @@ function envCandidates() {
   return out;
 }
 
-// Banai gayi connections ki list return karta hai (pehle se maujood = nahi).
+// Returns the list of connections created (already existing = not included).
 async function seedFromEnv() {
   const created = [];
   for (const cand of envCandidates()) {
@@ -100,8 +100,8 @@ async function seedFromEnv() {
     let name = cand.fallbackName;
 
     if (cand.channel === 'telegram') {
-      // Bot id/name token se milte hain. Isi id se duplicate detection hoti
-      // hai, is liye API fail ho to connection skip karte hain.
+      // Bot id/name come from the token. Duplicate detection uses this id,
+      // so if the API fails we skip the connection.
       const me = await telegramApi(cand.token, 'getMe', {});
       if (!me.ok || !me.data) {
         console.warn(`[bootstrap] Telegram getMe fail: ${me.error || 'unknown'}`);
@@ -117,7 +117,7 @@ async function seedFromEnv() {
       name = await resolveAccountLabel(cand.channel, accountId, cand.token, cand.fallbackName, cand.apiHost);
     }
 
-    // Same channel+account wali connection pehle se ho to chhoro.
+    // Skip if a connection for the same channel+account already exists.
     const existing = db.db
       .prepare('SELECT id FROM connections WHERE channel = ? AND account_id = ? LIMIT 1')
       .get(cand.channel, String(accountId));
@@ -133,7 +133,7 @@ async function seedFromEnv() {
       apiHost: cand.apiHost,
       extra: cand.extra,
     });
-    console.log(`[bootstrap] .env se connection banai: [${cand.channel}] ${name} (id ${conn.id})`);
+    console.log(`[bootstrap] created connection from .env: [${cand.channel}] ${name} (id ${conn.id})`);
     created.push(conn);
   }
   return created;

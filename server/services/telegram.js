@@ -1,8 +1,8 @@
 const crypto = require('node:crypto');
 
-// Telegram Bot API helpers. Bot token URL me jata hai, is liye ise kabhi
-// client/browser ko nahi bhejte. Webhook secret token bhi token se derive
-// hota hai taake DB me alag secret store karne ki zaroorat na pade.
+// Telegram Bot API helpers. The bot token goes in the URL, so it is never
+// sent to the client/browser. The webhook secret token is also derived from
+// the token, so there is no need to store a separate secret in the DB.
 
 const API_BASE = 'https://api.telegram.org';
 
@@ -29,8 +29,8 @@ async function telegramApi(token, method, payload = {}) {
   }
 }
 
-// setWebhook ka secret_token sirf A-Z a-z 0-9 _ - allow karta hai. SHA-256
-// hex dono kaam karta hai aur token badalne par khud badal jata hai.
+// setWebhook's secret_token only allows A-Z a-z 0-9 _ -. SHA-256 hex works
+// for all of them and changes automatically when the token changes.
 function secretForToken(token) {
   return crypto.createHash('sha256').update(String(token || '')).digest('hex');
 }

@@ -16,7 +16,7 @@ function Protected({ children }) {
   return children;
 }
 
-// Agents ko /agents aur /channels ka access nahi - sirf admin/owner ke liye.
+// Agents do not have access to /agents and /channels - only admins/owners do.
 function StaffOnly({ children }) {
   const { user, loading } = useAuth();
   if (loading) return null;

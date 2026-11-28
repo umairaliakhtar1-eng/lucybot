@@ -3,13 +3,13 @@ import { useAuth } from '../context/AuthContext.jsx';
 import SupportPopup from '../components/SupportPopup.jsx';
 
 const SERVICES = [
-  { icon: "💬", title: "Facebook Automation / Facebook 自动化", desc: "Smart replies, orders, and support on Facebook Messenger — 24/7. / Facebook Messenger 智能回复、订单与客服，全天候运行。" },
-  { icon: "📸", title: "Instagram Automation / Instagram 自动化", desc: "Automated DMs, replies, and workflows with full control. / Instagram 私信自动回复与流程管理，尽在掌控。" },
-  { icon: "🟢", title: "WhatsApp Automation / WhatsApp 自动化", desc: "Reliable WhatsApp Business messaging, replies, and workflows. / 可靠的 WhatsApp Business 消息、回复与流程自动化。" },
-  { icon: "✈️", title: "Telegram Automation / Telegram 自动化", desc: "Telegram bots for DMs, replies, and support in one place. / Telegram 机器人处理私信、回复与客服，集中管理。" },
-  { icon: "🚀", title: "Omnichannel Inbox / 全渠道收件箱", desc: "Handle Facebook, Instagram, WhatsApp, and Telegram from one dashboard. / 在一个仪表盘管理 Facebook、Instagram、WhatsApp 和 Telegram。" },
-  { icon: "🧠", title: "Smart Agent Tools / 智能客服工具", desc: "Notes, forward, assign, and customer details for your team. / 备注、转发、分配与客户详情，让团队协作更高效。" },
-  { icon: "🎯", title: "Reliable & Scalable / 稳定可扩展", desc: "Built to stay reliable as your workload grows. / 随业务增长保持稳定可靠。" },
+  { icon: "💬", title: "Facebook Automation", desc: "Smart replies, orders, and support on Facebook Messenger — 24/7." },
+  { icon: "📸", title: "Instagram Automation", desc: "Automated DMs, replies, and workflows with full control." },
+  { icon: "🟢", title: "WhatsApp Automation", desc: "Reliable WhatsApp Business messaging, replies, and workflows." },
+  { icon: "✈️", title: "Telegram Automation", desc: "Telegram bots for DMs, replies, and support in one place." },
+  { icon: "🚀", title: "Omnichannel Inbox", desc: "Handle Facebook, Instagram, WhatsApp, and Telegram from one dashboard." },
+  { icon: "🧠", title: "Smart Agent Tools", desc: "Notes, forward, assign, and customer details for your team." },
+  { icon: "🎯", title: "Reliable & Scalable", desc: "Built to stay reliable as your workload grows." },
 ];
 
 const PERKS = [
@@ -54,14 +54,14 @@ export default function Landing() {
         />
         <div className="relative">
           <p className="mb-4 inline-block rounded-full border border-lemon/40 bg-lemon-soft px-4 py-1 text-sm font-semibold text-brand">
-            ⚡ Boss Lucy is here / Boss Lucy 来了
+            ⚡ Boss Lucy is here
           </p>
           <h1 className="text-4xl font-extrabold leading-tight sm:text-5xl">
             <span className="bg-gradient-to-br from-brand to-lemon bg-clip-text text-transparent">
               Boss Lucy
             </span>
             <br />
-            <span className="text-slate-800">Smart support, one inbox. / 智能客服，一个收件箱。</span>
+            <span className="text-slate-800">Smart support, one inbox.</span>
           </h1>
           <p className="mx-auto mt-5 max-w-2xl text-lg text-slate-600">
             Manage{" "}
@@ -69,17 +69,13 @@ export default function Landing() {
               Facebook, Instagram, WhatsApp & Telegram
             </span>{" "}
             support from one dashboard. Save time, reply faster, and keep your team organized.
-            <br />
-            <span className="text-slate-500">
-              在一个仪表盘管理多渠道客服，更快回复，更高效率。
-            </span>
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Link
               to="/login"
               className="rounded-xl bg-gradient-to-br from-brand to-lemon px-7 py-3 text-base font-semibold text-white shadow-lg shadow-lemon/30 transition hover:brightness-110"
             >
-              Get Started → Login / 开始登录
+              Get Started → Login
             </Link>
             <Link
               to="/about"
@@ -95,13 +91,11 @@ export default function Landing() {
       <section id="services" className="mx-auto max-w-5xl px-4 py-12">
         <h2 className="text-center text-3xl font-bold">
           <span className="bg-gradient-to-br from-brand to-lemon bg-clip-text text-transparent">
-            What We Automate / 我们自动化什么
+            What We Automate
           </span>
         </h2>
         <p className="mx-auto mt-2 max-w-2xl text-center text-slate-500">
           Handle Facebook Messenger, Instagram DMs, WhatsApp Business, and Telegram in one dashboard — automation and human support together.
-          <br />
-          在一个仪表盘处理多渠道消息，自动化与人工客服协同工作。
         </p>
         <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {SERVICES.map((s) => (
@@ -123,14 +117,12 @@ export default function Landing() {
           Whether you need a{" "}
           <span className="font-semibold text-slate-800">Facebook Messenger inbox</span>,{" "}
           <span className="font-semibold text-slate-800">Instagram DM support</span>, or a complete{" "}
-          <span className="font-semibold text-slate-800">omnichannel workflow / 全渠道流程</span> —{" "}
+          <span className="font-semibold text-slate-800">omnichannel workflow</span> —{" "}
           <span className="font-semibold text-brand">Boss Lucy gets it done.</span>
-          <br />
-          <span className="text-slate-500">无论是单渠道还是全渠道客服，Boss Lucy 都能胜任。</span>
         </p>
         <div className="mt-8 rounded-2xl border border-lemon-soft bg-white p-8 shadow-sm">
           <p className="text-slate-500">Simple. Fast. Reliable.</p>
-          <p className="mt-1 text-xl font-bold text-slate-800">简单 · 快速 · 可靠</p>
+          <p className="mt-1 text-xl font-bold text-slate-800">Simple · Fast · Reliable</p>
           <p className="mt-4 text-2xl font-extrabold">
             <span className="bg-gradient-to-br from-brand to-lemon bg-clip-text text-transparent">
               Boss Lucy — Your Smart Support Hub
@@ -154,21 +146,19 @@ export default function Landing() {
 
       {/* Big line + CTA */}
       <section className="mx-auto max-w-4xl px-4 py-12 text-center">
-        <p className="text-2xl font-bold text-slate-800">⚡ One Boss Lucy. Endless Possibilities. / 无限可能</p>
+        <p className="text-2xl font-bold text-slate-800">⚡ One Boss Lucy. Endless Possibilities.</p>
         <div className="mt-8 rounded-3xl bg-gradient-to-br from-brand to-lemon p-10 text-white shadow-xl shadow-lemon/30">
           <h2 className="text-2xl font-extrabold sm:text-3xl">
             BOSS LUCY — AUTOMATE SMART. MOVE FAST.
           </h2>
           <p className="mt-2 text-white/90">
             Facebook · Instagram · WhatsApp · Telegram — one dashboard for your support inbox.
-            <br />
-            一个仪表盘管理所有客服消息。
           </p>
           <Link
             to="/login"
             className="mt-6 inline-block rounded-xl bg-white px-8 py-3 text-base font-bold text-brand shadow-lg transition hover:bg-slate-50"
           >
-            Login to Dashboard / 登录仪表盘
+            Login to Dashboard
           </Link>
         </div>
       </section>

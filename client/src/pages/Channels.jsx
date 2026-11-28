@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { CHANNELS } from '../channels';
 
-// Har channel ke fields alag hain, is liye form schema bhi per-channel hai.
+// Each channel has different fields, so the form schema is per-channel too.
 const FIELDS = {
   facebook: [
     { key: 'account_id', label: 'Page ID', required: true, placeholder: '123456789012345' },
@@ -83,7 +83,7 @@ function ConnectionCard({ conn, onChanged, onToast }) {
   async function save() {
     setBusy('save');
     try {
-      // Khali token mat bhejein - warna purana token wipe ho jayega
+      // Do not send an empty token - otherwise the existing token would be wiped out
       const payload = { name: form.name, account_id: form.account_id };
       if (form.token) payload.token = form.token;
       if (form.app_secret) payload.app_secret = form.app_secret;
@@ -115,7 +115,7 @@ function ConnectionCard({ conn, onChanged, onToast }) {
     setBusy('subscribe');
     try {
       const res = await api.subscribeConnection(conn.id, callbackUrl);
-      const extra = res.account_linked ? '' : ' (account link nahi hua)';
+      const extra = res.account_linked ? '' : ' (account not linked)';
       onToast(`${res.webhook} → ${res.object}${extra}`);
     } catch (e) {
       onToast(e.message, true);
@@ -264,7 +264,7 @@ function ConnectionCard({ conn, onChanged, onToast }) {
           {conn.channel !== 'telegram' && (
             <>
               <Field
-                label="Naya token (khali chhorein to purana rahega)"
+                label="New token (leave blank to keep the current one)"
                 value={form.token}
                 onChange={set('token')}
                 secret

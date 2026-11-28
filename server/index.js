@@ -5,13 +5,13 @@ const compression = require('compression');
 const config = require('./config');
 const dbSnapshot = require('./services/db-snapshot');
 
-// Render ka filesystem ephemeral hai. Is liye sab se pehle DB ko R2 snapshot
-// se restore karte hain — yeh db.js ke require hone se PEHLE hona zaroori hai,
-// warna SQLite nayi (khali) file bana kar baith jati hai.
+// Render's filesystem is ephemeral. So first we restore the DB from the R2
+// snapshot — this must happen BEFORE db.js is required, otherwise SQLite just
+// creates a new (empty) file.
 async function main() {
   try {
     const r = await dbSnapshot.restoreDbIfMissing();
-    if (r.restored) console.log(`[snapshot] DB R2 se restore ho gayi (${r.bytes} bytes)`);
+    if (r.restored) console.log(`[snapshot] DB restored from R2 (${r.bytes} bytes)`);
     else console.log(`[snapshot] restore skip: ${r.reason}`);
   } catch (e) {
     console.warn(`[snapshot] restore fail: ${e.message}`);
@@ -28,27 +28,27 @@ async function main() {
   db.seedAdmin();
   db.seedOwner();
 
-  // Har server-start par DB ki consistent backup banti hai (WAL-safe).
-  // Fail hone par sirf warning — server start honey se nahi rukta.
+  // A consistent backup of the DB is made on every server start (WAL-safe).
+  // On failure, just warn — it does not stop the server from starting.
   try {
     const backedUp = backup.createBackup();
-    console.log(`[backup] DB backup bana: ${path.basename(backedUp)}`);
+    console.log(`[backup] DB backup created: ${path.basename(backedUp)}`);
   } catch (e) {
     console.warn(`[backup] backup failed: ${e.message}`);
   }
 
-  // DB ki har tabdeeli R2 par snapshot hoti hai (agent attribution, chats,
-  // connections — sab deploy ke baad bhi bache rehte hain).
+  // Every change to the DB is snapshotted to R2 (agent attribution, chats,
+  // connections — all survive deploys).
   dbSnapshot.startAutoSnapshot(db);
 
-  // `.env` fallback tokens hain lekin DB connections nahi? To unse seed karo
-  // taake Channels page par dikhein (ye sirf naam resolve karta hai, koi bulk
-  // API call nahi).
+  // Have `.env` fallback tokens but no DB connections? Seed them from those
+  // so they show up on the Channels page (this only resolves names, no bulk
+  // API calls).
   //
-  // Render ka filesystem ephemeral hai, is liye har deploy par SQLite DB reset
-  // ho jata hai. DB khali mile to ek dafa purani chats Meta se import kar lete
-  // hain (AUTO_SYNC_ON_EMPTY=false se band ho sakta hai). Sync pacing ke sath
-  // chalta hai taake Meta rate-limit na kare.
+  // Render's filesystem is ephemeral, so the SQLite DB is reset on every
+  // deploy. If the DB is empty, we import old chats from Meta once (can be
+  // disabled with AUTO_SYNC_ON_EMPTY=false). The sync is paced so Meta does
+  // not rate-limit us.
   const AUTO_SYNC_ON_EMPTY = process.env.AUTO_SYNC_ON_EMPTY !== 'false';
 
   async function autoSyncIfEmpty() {
@@ -63,7 +63,7 @@ async function main() {
 
     if (!conns.length) return;
 
-    console.log('[auto-sync] DB khali hai — purani chats import ho rahi hain...');
+    console.log('[auto-sync] DB is empty - importing old chats...');
     for (const conn of conns) {
       try {
         const result = await syncConnection(conn);
@@ -71,13 +71,13 @@ async function main() {
           `[auto-sync] ${conn.channel} (id ${conn.id}): total=${result.total} created=${result.created} messages=${result.messages_imported} error=${result.error || 'none'}`
         );
         if (result.rate_limited) {
-          console.warn('[auto-sync] Meta rate-limit — baaki connections skip.');
+          console.warn('[auto-sync] Meta rate-limit - skipping the remaining connections.');
           break;
         }
       } catch (e) {
         console.warn(`[auto-sync] ${conn.channel} (id ${conn.id}) fail: ${e.message}`);
       }
-      // Connections ke beech gap — Meta ko breathing room.
+      // Gap between connections — give Meta some breathing room.
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
@@ -86,7 +86,7 @@ async function main() {
     try {
       await bootstrap.seedFromEnv();
     } catch (e) {
-      console.warn(`[bootstrap] .env seed fail hua: ${e.message}`);
+      console.warn(`[bootstrap] .env seed failed: ${e.message}`);
     }
     try {
       await autoSyncIfEmpty();
@@ -97,9 +97,9 @@ async function main() {
 
   const app = express();
   app.disable('x-powered-by');
-  // JSON/JS/CSS gzip karo - slow internet par response ka size 70-80% kam ho
-  // jata hai (75KB conversation list ~10KB). SSE (text/event-stream) is se
-  // mutasir nahi hota kyunki wo compressible nahi hai.
+  // Gzip JSON/JS/CSS - on slow internet this cuts the response size by
+  // 70-80% (a 75KB conversation list becomes ~10KB). SSE (text/event-stream)
+  // is unaffected because it is not compressible.
   app.use(compression());
   // Meta webhooks land here for all three channels.
   // Mounted BEFORE express.json so we can capture the raw body for HMAC verification.
@@ -165,9 +165,9 @@ async function main() {
   // Serve the built React app, if present
   const clientDist = path.join(__dirname, '..', 'client', 'dist');
   if (fs.existsSync(clientDist)) {
-    // Vite ke filenames hash wale hote hain (index-ABC123.js), is liye assets
-    // ko 1 saal cache kar sakte hain - repeat visits par bundle dobara download
-    // nahi hota. index.html ko cache nahi karte taake deploy foran nazar aaye.
+    // Vite filenames include a hash (index-ABC123.js), so assets can be
+    // cached for 1 year - on repeat visits the bundle is not downloaded again.
+    // index.html is not cached so deploys show up immediately.
     const assetsDir = path.join(clientDist, 'assets');
     if (fs.existsSync(assetsDir)) {
       app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
@@ -202,7 +202,7 @@ async function main() {
     printStatus();
   });
 
-  // .env ke bina bhi chal sake (deploy par), config load hone ke baad
+  // Keep working even without .env (on deploy), after config has loaded
   process.on('SIGHUP', printStatus);
 }
 
