@@ -355,6 +355,32 @@ async function downloadTelegramMedia(token, media) {
   }
 }
 
+// Fetches the sender's Telegram profile photo and saves it as a normal upload,
+// so the browser never sees a URL containing the bot token.
+async function downloadTelegramProfilePhoto(token, userId) {
+  try {
+    const info = await telegramApi(token, 'getUserProfilePhotos', {
+      user_id: Number(userId),
+      limit: 1,
+      offset: 0,
+    });
+    const photos = info.ok && info.data && info.data.photos ? info.data.photos : [];
+    const sizes = photos[0];
+    if (!Array.isArray(sizes) || !sizes.length) return null;
+    // Sizes are ordered smallest to largest; the last one is the best quality.
+    const file = sizes[sizes.length - 1];
+    if (!file || !file.file_id) return null;
+    return await downloadTelegramMedia(token, {
+      fileId: file.file_id,
+      fileName: `telegram-profile-${userId}.jpg`,
+      mime: 'image/jpeg',
+    });
+  } catch (err) {
+    console.warn(`[webhook] telegram profile photo fail: ${err.message}`);
+    return null;
+  }
+}
+
 async function ingestTelegram(connection, update) {
   const msg = update.message || update.channel_post;
   if (!msg) return; // edited_message, callback_query etc. are ignored for now
@@ -364,17 +390,39 @@ async function ingestTelegram(connection, update) {
 
   const from = msg.from || {};
   const externalId = String(chat.id);
+  const fromId = from.id != null ? String(from.id) : null;
+  const username = from.username || null;
+  // Telegram only reveals a phone number when the user shares a contact.
+  const phone = (msg.contact && msg.contact.phone_number) || null;
   const fromName = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '';
   // In a group, show the group title rather than the sender's name.
   const contactName =
     chat.type === 'private' ? fromName || externalId : chat.title || fromName || externalId;
 
-  const conversation = db.findOrCreateConversation({
+  let conversation = db.findOrCreateConversation({
     channel: 'telegram',
     externalId,
     contactName,
     connectionId: connection.id,
   });
+
+  let photo = null;
+  let photoChecked = false;
+  // Fetch the profile photo once per conversation. Save even a failed lookup
+  // as checked so repeated messages do not keep calling Telegram.
+  if (!conversation.photo && !conversation.telegram_photo_checked && fromId) {
+    photo = await downloadTelegramProfilePhoto(connection.token, fromId);
+    photoChecked = true;
+  }
+  if (fromId || username || phone || photo || photoChecked) {
+    conversation = db.setTelegramIdentity(conversation.id, {
+      userId: fromId,
+      username,
+      phone,
+      photo,
+      photoChecked,
+    });
+  }
 
   db.incrementUnread(conversation.id, false);
   db.reopenIfResolved(conversation.id);

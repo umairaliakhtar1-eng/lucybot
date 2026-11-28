@@ -165,6 +165,20 @@ if (!convCols.includes('deleted_by')) {
 if (!convCols.includes('deleted_by_name')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN deleted_by_name TEXT`);
 }
+// Telegram customer identity. Telegram does not expose a phone number unless
+// the user explicitly shares a contact, so these fields are best-effort.
+if (!convCols.includes('telegram_user_id')) {
+  db.exec(`ALTER TABLE conversations ADD COLUMN telegram_user_id TEXT`);
+}
+if (!convCols.includes('telegram_username')) {
+  db.exec(`ALTER TABLE conversations ADD COLUMN telegram_username TEXT`);
+}
+if (!convCols.includes('telegram_phone')) {
+  db.exec(`ALTER TABLE conversations ADD COLUMN telegram_phone TEXT`);
+}
+if (!convCols.includes('telegram_photo_checked')) {
+  db.exec(`ALTER TABLE conversations ADD COLUMN telegram_photo_checked INTEGER NOT NULL DEFAULT 0`);
+}
 db.prepare(`UPDATE agents SET role = 'admin' WHERE email = ? AND role != 'owner'`).run(config.adminEmail);
 
 // With emoji/sticker messages, Meta sometimes sends a profile picture CDN URL
@@ -549,7 +563,25 @@ function findOrCreateConversation({ channel, externalId, contactName, photo, con
     .get(channel, externalId, connectionId || null);
 }
 
+// Telegram identity/profile data is optional and arrives over time. Only
+// overwrite fields that are actually supplied; keep the last known value.
+function setTelegramIdentity(id, { userId, username, phone, photo, photoChecked } = {}) {
+  const sets = [];
+  const values = [];
+  if (userId != null && String(userId)) { sets.push('telegram_user_id = ?'); values.push(String(userId)); }
+  if (username) { sets.push('telegram_username = ?'); values.push(username); }
+  if (phone) { sets.push('telegram_phone = ?'); values.push(phone); }
+  if (photo) { sets.push('photo = ?'); values.push(photo); }
+  if (photoChecked) { sets.push('telegram_photo_checked = 1'); }
+  if (!sets.length) return getConversation(id);
+  values.push(id);
+  db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+  touchSnapshot();
+  return getConversation(id);
+}
+
 const CONVERSATION_FIELDS = `c.id, c.channel, c.external_id, c.contact_name, c.status, c.note, c.photo,
+  c.telegram_user_id, c.telegram_username, c.telegram_phone, c.telegram_photo_checked,
   c.unread, c.last_message_at, c.created_at, c.connection_id, c.assign_pending, c.blocked, c.pinned_message_id,
   c.archived, c.pinned_at, c.deleted_at, c.deleted_by, c.deleted_by_name,
   pm.body AS pinned_message_body, pm.sender AS pinned_message_sender, pm.media_type AS pinned_message_media_type, pm.deleted_at AS pinned_message_deleted_at,
@@ -911,6 +943,7 @@ module.exports = {
   listAllVerifyTokens,
   listAllAppSecrets,
   findOrCreateConversation,
+  setTelegramIdentity,
   listConversations,
   assignmentCounts,
   unreadTotal,

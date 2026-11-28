@@ -541,6 +541,9 @@ export default function ChatWindow({
               <p className="truncate text-[15px] font-semibold text-slate-800">{active.contact_name}</p>
               <p className="truncate text-xs text-slate-500">
                 <span style={{ color: channel.color }}>{channel.label}</span>
+                {active.channel === 'telegram' && active.telegram_username ? ` · @${active.telegram_username}` : ''}
+                {active.channel === 'telegram' && !active.telegram_username && active.telegram_user_id ? ` · ID ${active.telegram_user_id}` : ''}
+                {active.channel === 'telegram' && active.telegram_phone ? ` · ${active.telegram_phone}` : ''}
                 {active.assigned_agent_name ? ` · ${active.assigned_agent_name}` : ''}
                 {active.blocked ? <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-600">Blocked</span> : null}
               </p>
@@ -713,6 +716,13 @@ export default function ChatWindow({
             <div className="mt-4 flex items-center gap-3"><Avatar name={active.contact_name} photo={active.photo} className="h-14 w-14 text-lg" /><div className="min-w-0"><p className="truncate font-semibold text-slate-800">{active.contact_name}</p><p className="truncate text-sm text-slate-500">{active.external_id}</p></div></div>
             <dl className="mt-4 space-y-2 text-sm">
               <DetailRow label="Channel" value={channel.label} />
+              {active.channel === 'telegram' && (
+                <>
+                  <DetailRow label="Telegram ID" value={active.telegram_user_id || active.external_id} />
+                  <DetailRow label="Username" value={active.telegram_username ? `@${active.telegram_username}` : null} />
+                  <DetailRow label="Phone" value={active.telegram_phone} />
+                </>
+              )}
               <DetailRow label="Status" value={active.status} />
               <DetailRow label="Assigned to" value={active.assigned_agent_name || 'Unassigned'} />
               <DetailRow label="Unread" value={`${active.unread || 0}`} />

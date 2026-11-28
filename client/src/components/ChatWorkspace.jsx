@@ -753,6 +753,9 @@ export default function ChatWorkspace({ agentView = false }) {
                     {!agentView && (
                       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
                         <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: ch.color }} />{ch.short || ch.label}</span>
+                        {c.channel === 'telegram' && (
+                          <span className="truncate">{c.telegram_username ? `@${c.telegram_username}` : (c.telegram_user_id || c.external_id)}</span>
+                        )}
                         {isStaff && <span className="truncate">{c.assigned_agent_name || 'Unassigned'}</span>}
                       </div>
                     )}
