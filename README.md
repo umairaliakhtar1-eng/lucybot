@@ -311,7 +311,12 @@ server start par wapas restore ho jati hai:
 ## Security notes
 
 - `.env` kabhi kisi ke saath share nahi karna (gitignored hai)
-- Page token short-lived hota hai — 60 din mein refresh karna parhta hai
+- Page token ko long-lived user token se generate karo — app Live hone par ye
+  **never-expiring** hota hai. Short token 24 ghante/60 din mein expire ho jata hai.
+- Facebook 24 ghante ka standard reply window enforce karta hai. Purani thread
+  par reply (#10 "outside the allowed window") ke liye bot automatically
+  `HUMAN_AGENT` tag (7 din) try karta hai — isse sirf manual agent reply allowed
+  hai, promotional content nahi. 7 din se purani thread par Meta reply block karta hai.
 - `APP_SECRET` set karo taake webhook signature verify ho (extra protection)
 - Production: `JWT_SECRET` strong rakhna, owner aur admin passwords zoroor change karna
 - `JWT_SECRET` badalne par DB ke purane encrypted tokens unlock nahi honge —

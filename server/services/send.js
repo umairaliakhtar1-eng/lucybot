@@ -102,7 +102,7 @@ async function graphPost(host, path, accessToken, body) {
     const code = err.code;
     const sub = err.error_subcode;
     const blocked = code === 10 || code === 200 || code === 551 || sub === 2018109 || /blocked|not available|recipient/i.test(err.message || '');
-    return { ok: false, error: err.message || `HTTP ${res.status}`, blocked };
+    return { ok: false, error: err.message || `HTTP ${res.status}`, blocked, code, subcode: sub };
   }
   return { ok: true, data };
 }
@@ -122,10 +122,33 @@ async function sendMetaMessage(creds, recipientId, text, attachment) {
   const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
   const msg = buildAttachmentMessage(attachment);
   if (msg?.__local) return { ok: false, error: 'Media URL must be public. Configure R2/storage for uploads.' };
-  return graphPost(host, 'me/messages', creds.token, {
+
+  const payload = {
     recipient: { id: recipientId },
     message: msg || { text },
+  };
+  const result = await graphPost(host, 'me/messages', creds.token, payload);
+  if (result.ok || host !== 'facebook') return result;
+
+  // Meta ka 24-hour standard window khatam ho chuka ho to normal reply (#10)
+  // reject hota hai. Dashboard se agent manual reply kar raha hai, is liye
+  // Messenger ka HUMAN_AGENT tag (7 din tak) try karte hain. Ye tag sirf
+  // Messenger par hai - Instagram par nahi bhejte.
+  const outsideWindow = result.code === 10 && /outside the allowed window/i.test(result.error || '');
+  if (!outsideWindow) return result;
+
+  const tagged = await graphPost(host, 'me/messages', creds.token, {
+    ...payload,
+    messaging_type: 'MESSAGE_TAG',
+    tag: 'HUMAN_AGENT',
   });
+  if (tagged.ok) return tagged;
+
+  return {
+    ...tagged,
+    error:
+      `24 ghante ka reply window khatam hai aur HUMAN_AGENT tag (7 din) bhi kaam nahi kiya: ${tagged.error || result.error}`,
+  };
 }
 
 function sendFacebook(creds, psid, text, attachment) {
