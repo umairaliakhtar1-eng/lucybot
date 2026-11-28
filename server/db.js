@@ -750,7 +750,10 @@ function deleteMessage(messageId, { actorId = null, actorName = null } = {}) {
 }
 
 function deleteConversation(id) {
-  return db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+  // Messages have ON DELETE CASCADE, so they are removed with the chat.
+  const result = db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+  if (result.changes) touchSnapshot();
+  return result;
 }
 
 function softDeleteConversation(id, { actorId = null, actorName = null } = {}) {

@@ -548,14 +548,10 @@ export default function ChatWorkspace({ agentView = false }) {
     if (!conversationId) return;
     try {
       await api.deleteConversation(conversationId);
-      if (user?.role === 'owner') {
-        // Owner hard-deletes; remove locally. Soft-deleted-by-staff will come back via refresh/conversation event.
-        setConversations((prev) => prev.filter((c) => c.id !== conversationId));
-      } else {
-        setConversations((prev) => prev.filter((c) => c.id !== conversationId));
-      }
-      if (activeIdRef.current === conversationId && user?.role !== 'owner') dismissChat();
-      if (activeIdRef.current === conversationId && user?.role === 'owner') dismissChat();
+      // Owner hard-deletes; staff soft-deletes. In both cases the chat leaves
+      // this view immediately. Owner's hard delete never comes back.
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+      if (activeIdRef.current === conversationId) dismissChat();
       refresh({ silent: true });
     } catch (e) {
       setError(e.message);
@@ -784,8 +780,8 @@ export default function ChatWorkspace({ agentView = false }) {
           <button className="block w-full px-4 py-2 text-left text-sm hover:bg-slate-50" onClick={() => { markUnread(chatMenu.chat.id); setChatMenu(null); }}>
             Mark as unread
           </button>
-          {!chatMenu.chat.deleted_at && user?.role !== 'owner' && (
-            <button className="block w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-red-50" onClick={() => { if (window.confirm('Delete this chat?')) deleteConversation(chatMenu.chat.id); setChatMenu(null); }}>
+          {!chatMenu.chat.deleted_at && (
+            <button className="block w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-red-50" onClick={() => { const confirmText = user?.role === 'owner' ? 'Permanently delete this chat and all its messages? This cannot be undone.' : 'Delete this chat?'; if (window.confirm(confirmText)) deleteConversation(chatMenu.chat.id); setChatMenu(null); }}>
               Delete chat
             </button>
           )}

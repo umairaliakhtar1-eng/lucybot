@@ -334,8 +334,16 @@ router.delete('/conversations/:id/messages/:messageId', requireAuth, (req, res) 
 router.delete('/conversations/:id', requireAuth, (req, res) => {
   const conversation = db.getConversation(req.params.id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
-  if (!['admin', 'agent'].includes(req.agent.role)) {
-    return res.status(403).json({ error: 'Only admin/agent can delete chats' });
+  if (!['owner', 'admin', 'agent'].includes(req.agent.role)) {
+    return res.status(403).json({ error: 'Only owner/admin/agent can delete chats' });
+  }
+  if (req.agent.role === 'owner') {
+    // The owner can permanently remove a chat. It disappears everywhere,
+    // including the bot's own database and R2 snapshot.
+    db.deleteConversation(conversation.id);
+    broadcast('conversation-deleted', { conversation_id: conversation.id, hard: true });
+    res.json({ ok: true, hard: true });
+    return;
   }
   const updated = db.softDeleteConversation(conversation.id, { actorId: req.agent.id, actorName: req.agent.name });
   // Hide from non-owners, but let owner see deletion audit.
