@@ -38,8 +38,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   assigned_agent_id INTEGER REFERENCES agents(id),
   unread INTEGER NOT NULL DEFAULT 0,
   last_message_at INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(channel, external_id)
+  created_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_conv_channel ON conversations(channel);
@@ -179,6 +178,87 @@ if (!convCols.includes('telegram_phone')) {
 if (!convCols.includes('telegram_photo_checked')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN telegram_photo_checked INTEGER NOT NULL DEFAULT 0`);
 }
+
+// The original schema had UNIQUE(channel, external_id), which meant one person
+// could not have a chat with two accounts on the same channel (for example the
+// same Telegram user talking to two different bots - the second webhook insert
+// hit the old constraint and the chat was silently dropped). Rebuild the table
+// once without that constraint; uniqueness is now per connection.
+const convTableSql = db
+  .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conversations'")
+  .get();
+if (convTableSql && /UNIQUE\s*\(\s*channel\s*,\s*external_id\s*\)/i.test(convTableSql.sql)) {
+  try {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec('BEGIN');
+    db.exec(`
+      CREATE TABLE conversations_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        contact_name TEXT NOT NULL DEFAULT 'Unknown',
+        status TEXT NOT NULL DEFAULT 'open',
+        assigned_agent_id INTEGER REFERENCES agents(id),
+        unread INTEGER NOT NULL DEFAULT 0,
+        last_message_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT 0,
+        note TEXT,
+        photo TEXT,
+        connection_id INTEGER REFERENCES connections(id),
+        assign_pending INTEGER NOT NULL DEFAULT 0,
+        blocked INTEGER NOT NULL DEFAULT 0,
+        pinned_message_id INTEGER REFERENCES messages(id),
+        archived INTEGER NOT NULL DEFAULT 0,
+        pinned_at INTEGER,
+        deleted_at INTEGER,
+        deleted_by INTEGER,
+        deleted_by_name TEXT,
+        telegram_user_id TEXT,
+        telegram_username TEXT,
+        telegram_phone TEXT,
+        telegram_photo_checked INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+    db.exec(`
+      INSERT INTO conversations_new (
+        id, channel, external_id, contact_name, status, assigned_agent_id, unread,
+        last_message_at, created_at, note, photo, connection_id, assign_pending, blocked,
+        pinned_message_id, archived, pinned_at, deleted_at, deleted_by, deleted_by_name,
+        telegram_user_id, telegram_username, telegram_phone, telegram_photo_checked
+      )
+      SELECT
+        id, channel, external_id, contact_name, status, assigned_agent_id, unread,
+        last_message_at, created_at, note, photo, connection_id, assign_pending, blocked,
+        pinned_message_id, archived, pinned_at, deleted_at, deleted_by, deleted_by_name,
+        telegram_user_id, telegram_username, telegram_phone, telegram_photo_checked
+      FROM conversations
+    `);
+    db.exec('DROP TABLE conversations');
+    db.exec('ALTER TABLE conversations_new RENAME TO conversations');
+    db.exec('COMMIT');
+    console.log('[db] conversations table rebuilt: uniqueness is now per connection');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    console.error('[db] conversations table rebuild failed:', e.message);
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+// The 4 listing indexes are dropped with the old table during the rebuild, so
+// they are (re)created here; the two identity indexes replace the old UNIQUE.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_conv_channel ON conversations(channel);
+  CREATE INDEX IF NOT EXISTS idx_conv_status ON conversations(status);
+  CREATE INDEX IF NOT EXISTS idx_conv_last_msg ON conversations(last_message_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_conv_agent ON conversations(assigned_agent_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_conv_identity
+    ON conversations(channel, external_id, connection_id)
+    WHERE connection_id IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_conv_identity_legacy
+    ON conversations(channel, external_id)
+    WHERE connection_id IS NULL;
+`);
+
 db.prepare(`UPDATE agents SET role = 'admin' WHERE email = ? AND role != 'owner'`).run(config.adminEmail);
 
 // With emoji/sticker messages, Meta sometimes sends a profile picture CDN URL
