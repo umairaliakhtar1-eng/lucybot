@@ -1,5 +1,7 @@
 import { useState } from 'react';
 
+const TELEGRAM_GROUP_URL = 'https://t.me/zeusdata';
+
 export default function SupportPopup({ className = '' }) {
   const [open, setOpen] = useState(false);
   return (
@@ -25,13 +27,21 @@ export default function SupportPopup({ className = '' }) {
               <button onClick={() => setOpen(false)} className="rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-500 hover:bg-slate-100">✕</button>
             </div>
             <p className="mt-3 text-sm leading-relaxed text-slate-600">
-              Need help or want to get started? Contact us directly on Telegram.
+              Need help or want to get started? Contact us directly on Telegram or join our group.
             </p>
+            <a
+              href={TELEGRAM_GROUP_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-[#229ED9] px-4 py-3 text-sm font-semibold text-white transition hover:brightness-110"
+            >
+              Join Group
+            </a>
             <a
               href="https://t.me/ZEUS9115"
               target="_blank"
               rel="noreferrer"
-              className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-[#229ED9] px-4 py-3 text-sm font-semibold text-white transition hover:brightness-110"
+              className="mt-2 inline-flex w-full items-center justify-center rounded-xl border border-[#229ED9] bg-white px-4 py-3 text-sm font-semibold text-[#229ED9] transition hover:bg-sky-50"
             >
               Contact on Telegram
             </a>
