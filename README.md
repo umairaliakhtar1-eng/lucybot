@@ -91,9 +91,10 @@ automatically — no manual entry is needed:
   `utm_campaign`, `utm_content`, etc.).
 
 The first known source is kept for the chat, so follow-up messages do not erase
-it. It is shown as a 📣 **violet badge** in the chat list and chat header, and
-with the full details (ad name/ref, campaign, ad ID, source) under
-**Customer Details**.
+it. **Only the owner** sees the traffic source: the channel label and 📣
+**violet ad badge** in the chat list and chat header, plus the full details
+(ad name/ref, campaign, ad ID, source) under **Customer Details**. Admins and
+agents do not see the channel or ad attribution.
 
 > Old chats imported with "Old chats sync" do not have ad data — Meta's history
 > API does not return referral information. Attribution starts working for new

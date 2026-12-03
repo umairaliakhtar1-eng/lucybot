@@ -540,17 +540,17 @@ export default function ChatWindow({
             <div className="min-w-0">
               <p className="truncate text-[15px] font-semibold text-slate-800">{active.contact_name}</p>
               <p className="truncate text-xs text-slate-500">
-                <span style={{ color: channel.color }}>{channel.label}</span>
-                {active.channel === 'telegram' && active.telegram_username ? ` · @${active.telegram_username}` : ''}
-                {active.channel === 'telegram' && !active.telegram_username && active.telegram_user_id ? ` · ID ${active.telegram_user_id}` : ''}
-                {active.channel === 'telegram' && active.telegram_phone ? ` · ${active.telegram_phone}` : ''}
-                {active.assigned_agent_name ? ` · ${active.assigned_agent_name}` : ''}
+                {isOwner && <span style={{ color: channel.color }}>{channel.label}</span>}
+                {isOwner && active.channel === 'telegram' && active.telegram_username ? ` · @${active.telegram_username}` : ''}
+                {isOwner && active.channel === 'telegram' && !active.telegram_username && active.telegram_user_id ? ` · ID ${active.telegram_user_id}` : ''}
+                {isOwner && active.channel === 'telegram' && active.telegram_phone ? ` · ${active.telegram_phone}` : ''}
+                {active.assigned_agent_name ? `${isOwner ? ' · ' : ''}${active.assigned_agent_name}` : ''}
                 {active.blocked ? <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-600">Blocked</span> : null}
               </p>
             </div>
           </button>
           <div className="flex shrink-0 items-center gap-1">
-            {adLabel(active) ? (
+            {isOwner && adLabel(active) ? (
               <span
                 className="hidden max-w-[13rem] items-center gap-1 truncate rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-700 lg:inline-flex"
                 title={adTooltip(active)}
@@ -724,8 +724,10 @@ export default function ChatWindow({
             <div className="flex items-start justify-between"><h3 className="text-sm font-bold text-slate-800">Customer Details</h3><button onClick={() => setShowInfo(false)} className="rounded-md border border-slate-200 px-2 py-0.5 text-sm">✕</button></div>
             <div className="mt-4 flex items-center gap-3"><Avatar name={active.contact_name} photo={active.photo} className="h-14 w-14 text-lg" /><div className="min-w-0"><p className="truncate font-semibold text-slate-800">{active.contact_name}</p><p className="truncate text-sm text-slate-500">{active.external_id}</p></div></div>
             <dl className="mt-4 space-y-2 text-sm">
-              <DetailRow label="Channel" value={channel.label} />
-              {adLabel(active) && (
+              {/* Traffic source is owner-only: admins/agents must not see the
+                  channel or which ad the client came from. */}
+              {isOwner && <DetailRow label="Channel" value={channel.label} />}
+              {isOwner && adLabel(active) && (
                 <>
                   <DetailRow label="Came from ad" value={adLabel(active)} />
                   {active.ad_campaign && <DetailRow label="Campaign" value={active.ad_campaign} />}
@@ -734,7 +736,7 @@ export default function ChatWindow({
                   {active.ad_source && <DetailRow label="Ad source" value={active.ad_source} />}
                 </>
               )}
-              {active.channel === 'telegram' && (
+              {isOwner && active.channel === 'telegram' && (
                 <>
                   <DetailRow label="Telegram ID" value={active.telegram_user_id || active.external_id} />
                   <DetailRow label="Username" value={active.telegram_username ? `@${active.telegram_username}` : null} />
