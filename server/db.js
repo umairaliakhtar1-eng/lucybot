@@ -787,9 +787,13 @@ function mapConversation(row) {
   return c;
 }
 
-function listConversations({ status, channel, unread, agent, limit = 200, includeDeleted = false } = {}) {
+function listConversations({ status, channel, unread, agent, q, limit = 200, includeDeleted = false } = {}) {
   const conditions = [];
   const params = [];
+  const term = String(q || '').trim();
+  // Search is a substring match on contact identity and message text. Escape
+  // LIKE wildcards so a literal % or _ in the query does not match everything.
+  const pattern = term ? `%${term.replace(/[\\%_]/g, '\\$&')}%` : null;
   if (!includeDeleted) conditions.push('c.deleted_at IS NULL');
   if (status && status !== 'all') {
     conditions.push('c.status = ?');
@@ -814,11 +818,37 @@ function listConversations({ status, channel, unread, agent, limit = 200, includ
       }
     }
   }
+  if (term) {
+    conditions.push(`(
+      c.contact_name LIKE ? ESCAPE '\\'
+      OR c.external_id LIKE ? ESCAPE '\\'
+      OR c.telegram_username LIKE ? ESCAPE '\\'
+      OR EXISTS (
+        SELECT 1 FROM messages sm
+        WHERE sm.conversation_id = c.id
+          AND sm.deleted_at IS NULL
+          AND sm.body LIKE ? ESCAPE '\\'
+      )
+    )`);
+    params.push(pattern, pattern, pattern, pattern);
+  }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   params.push(Math.min(Number(limit) || 200, 500));
 
+  // The newest matching message is returned as a snippet, so the inbox can
+  // show *why* a chat matched the search (not just the contact name).
+  const matchSelect = term
+    ? `, (SELECT replace(replace(substr(sm.body, 1, 220), char(10), ' '), char(13), ' ')
+          FROM messages sm
+          WHERE sm.conversation_id = c.id
+            AND sm.deleted_at IS NULL
+            AND sm.body LIKE ? ESCAPE '\\'
+          ORDER BY sm.id DESC LIMIT 1) AS match_snippet`
+    : '';
+  const selectParams = term ? [pattern] : [];
+
   return db.prepare(
-    `SELECT ${CONVERSATION_FIELDS}
+    `SELECT ${CONVERSATION_FIELDS}${matchSelect}
      FROM conversations c
      LEFT JOIN agents a ON a.id = c.assigned_agent_id
      LEFT JOIN connections cn ON cn.id = c.connection_id
@@ -826,7 +856,7 @@ function listConversations({ status, channel, unread, agent, limit = 200, includ
      ${where}
      ORDER BY (CASE WHEN c.pinned_at IS NOT NULL THEN 0 ELSE 1 END), COALESCE(c.pinned_at, 0) DESC, c.last_message_at DESC
      LIMIT ?`
-  ).all(...params).map(mapConversation);
+  ).all(...selectParams, ...params).map(mapConversation);
 }
 
 // Agent-wise filter for admin/owner: how many chats each agent has.

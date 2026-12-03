@@ -35,6 +35,22 @@ function messagesSignature(list) {
     .join('|');
 }
 
+// Highlight the first occurrence of the search term in a message snippet.
+function highlightMatch(text, term) {
+  const value = String(text || '');
+  const query = String(term || '').trim();
+  if (!query) return value;
+  const index = value.toLowerCase().indexOf(query.toLowerCase());
+  if (index === -1) return value;
+  return (
+    <>
+      {value.slice(0, index)}
+      <mark className="rounded bg-amber-200 px-0.5 text-slate-800">{value.slice(index, index + query.length)}</mark>
+      {value.slice(index + query.length)}
+    </>
+  );
+}
+
 // Inbox tabs: All and Unread along with status filters. "Unread" is queried
 // on the backend (c.unread > 0); status filters also go through the API.
 const TABS = [
@@ -52,6 +68,8 @@ export default function ChatWorkspace({ agentView = false }) {
   const [conversations, setConversations] = useState([]);
   const [agents, setAgents] = useState([]);
   const [search, setSearch] = useState('');
+  const [searchResults, setSearchResults] = useState(null);
+  const [searching, setSearching] = useState(false);
   const [agentFilter, setAgentFilter] = useState('all');
   const [agentCounts, setAgentCounts] = useState({ agents: [], unassigned: 0, total: 0 });
   const [activeId, setActiveId] = useState(null);
@@ -292,6 +310,48 @@ export default function ChatWorkspace({ agentView = false }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, agentView, agentFilter]);
+
+  // Debounced server-side search. Unlike the old client-only filter this also
+  // matches the text of messages inside each chat, not just the contact name.
+  useEffect(() => {
+    const term = search.trim();
+    if (!term) {
+      setSearchResults(null);
+      setSearching(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const f = filterRef.current;
+        const { conversations: list } = await api.conversations({
+          status: f.status,
+          unread: f.unread && !agentView,
+          agent: agentView ? String(user?.id) : agentFilterRef.current,
+          q: term,
+        });
+        if (cancelled) return;
+        let next = agentView ? list.filter((c) => c.assigned_agent_id === user?.id) : list;
+        next = next
+          .filter((c) => user?.role === 'owner' || !c.deleted_at)
+          .filter((c) => matchesTab(c))
+          .sort((a, b) => (b.last_message_at || 0) - (a.last_message_at || 0));
+        setSearchResults(next);
+      } catch (e) {
+        console.error('search fail:', e);
+        if (!cancelled) setSearchResults([]);
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // matchesTab reads the tab/agent refs above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, activeTab, agentFilter, agentView, user?.id, user?.role]);
 
   useEffect(() => {
     const t = setInterval(() => refresh({ silent: true }), AUTO_REFRESH_MS);
@@ -601,15 +661,13 @@ export default function ChatWorkspace({ agentView = false }) {
     [conversations]
   );
 
-  const q = search.trim().toLowerCase();
+  const q = search.trim();
+  const searchPending = Boolean(q) && (searching || searchResults === null);
   const visible = useMemo(() => {
-    let list = sorted.filter((c) => user?.role === 'owner' || !c.deleted_at);
-    if (!q) return list;
-    return list.filter((c) => {
-      const name = String(c.contact_name || c.external_id || '').toLowerCase();
-      return name.includes(q);
-    });
-  }, [sorted, q, user?.role]);
+    // Search results come from the server (contact name + message text).
+    if (q) return searchResults || [];
+    return sorted.filter((c) => user?.role === 'owner' || !c.deleted_at);
+  }, [sorted, q, user?.role, searchResults]);
 
   // On mobile: when a chat is open, the list becomes a popup drawer
   // (opened from the Inbox icon); otherwise it fills the screen. On desktop it is always side-by-side.
@@ -635,7 +693,13 @@ export default function ChatWorkspace({ agentView = false }) {
         <div className="flex items-center justify-between gap-2 bg-[#f0f2f5] px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-slate-800">{agentView ? 'My Chats' : 'Inbox'}</h2>
-            <p className="text-xs text-slate-500">{sorted.length} chats</p>
+            <p className="text-xs text-slate-500">
+              {q
+                ? searchPending
+                  ? 'Searching…'
+                  : `${visible.length} result${visible.length === 1 ? '' : 's'}`
+                : `${sorted.length} chats`}
+            </p>
           </div>
           <div className="flex items-center gap-1">
             <button onClick={() => refresh()} disabled={refreshing} title="Refresh" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 disabled:opacity-50">{refreshing ? '…' : '↻'}</button>
@@ -649,7 +713,7 @@ export default function ChatWorkspace({ agentView = false }) {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search"
+              placeholder="Search chats or messages"
               className="w-full rounded-xl bg-slate-100 py-2 pl-9 pr-8 text-sm text-slate-800 outline-none ring-1 ring-transparent focus:bg-white focus:ring-sky-300"
             />
             {search && <button type="button" onClick={() => setSearch('')} title="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700">✕</button>}
@@ -738,8 +802,17 @@ export default function ChatWorkspace({ agentView = false }) {
                       </div>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2">
-                      <span className="truncate text-sm text-slate-500">
-                        {c.deleted_at && user?.role === 'owner' ? `Deleted by ${c.deleted_by_name || 'staff'} · ${c.last_message || ''}` : (c.last_message || (c.status === 'resolved' ? 'Resolved' : 'No messages yet'))}
+                      <span className={`truncate text-sm ${q && c.match_snippet ? 'text-amber-700' : 'text-slate-500'}`} title={q && c.match_snippet ? c.match_snippet : undefined}>
+                        {q && c.match_snippet ? (
+                          <>
+                            <span aria-hidden="true" className="mr-1">🔍</span>
+                            {highlightMatch(c.match_snippet, search)}
+                          </>
+                        ) : c.deleted_at && user?.role === 'owner' ? (
+                          `Deleted by ${c.deleted_by_name || 'staff'} · ${c.last_message || ''}`
+                        ) : (
+                          c.last_message || (c.status === 'resolved' ? 'Resolved' : 'No messages yet')
+                        )}
                       </span>
                       <div className="flex shrink-0 items-center gap-1">
                         {c.archived ? <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">Archived</span> : null}
@@ -779,7 +852,11 @@ export default function ChatWorkspace({ agentView = false }) {
           })}
           {!loading && !visible.length && (
             <p className="p-4 text-sm text-slate-400">
-              {q ? `No conversations found for "${search}".` : 'No conversations yet.'}
+              {q
+                ? searchPending
+                  ? 'Searching…'
+                  : `No chats found for "${search}".`
+                : 'No conversations yet.'}
             </p>
           )}
         </div>

@@ -101,11 +101,15 @@ router.get('/db-status', requireAuth, requireAdmin, async (req, res) => {
 
 // ------------------------------------------------------------ conversations
 router.get('/conversations', requireAuth, (req, res) => {
+  // Agents only see chats assigned to them, also while searching. Admins and
+  // the owner can search all chats (or use the agent filter).
+  const agent = req.agent.role === 'agent' ? String(req.agent.id) : req.query.agent || 'all';
   const conversations = db.listConversations({
     status: req.query.status || 'all',
     channel: req.query.channel || 'all',
     unread: req.query.unread === '1' || req.query.unread === 'true',
-    agent: req.query.agent || 'all',
+    agent,
+    q: String(req.query.q || '').slice(0, 200),
     limit: req.query.limit,
     includeDeleted: req.agent.role === 'owner',
   });

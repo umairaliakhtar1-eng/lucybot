@@ -84,6 +84,7 @@ export const api = {
     if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
     if (params.unread) qs.set('unread', '1');
     if (params.agent && params.agent !== 'all') qs.set('agent', params.agent);
+    if (params.q && String(params.q).trim()) qs.set('q', String(params.q).trim());
     return request(`/conversations?${qs.toString()}`);
   },
   assignmentCounts: () => request('/conversations/assignment-counts'),
