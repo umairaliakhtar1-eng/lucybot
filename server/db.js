@@ -178,6 +178,24 @@ if (!convCols.includes('telegram_phone')) {
 if (!convCols.includes('telegram_photo_checked')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN telegram_photo_checked INTEGER NOT NULL DEFAULT 0`);
 }
+// Click-to-message ad attribution. Meta sends referral data on the first
+// message (Messenger/Instagram) or on the CTWA message (WhatsApp). We keep
+// the first useful value so later messages in the same thread do not
+// overwrite the source of the conversation.
+const adColumns = {
+  ad_id: 'TEXT',
+  ad_ref: 'TEXT',
+  ad_source: 'TEXT',
+  ad_campaign: 'TEXT',
+  ad_title: 'TEXT',
+  ad_content: 'TEXT',
+  ad_raw: 'TEXT',
+};
+for (const [column, type] of Object.entries(adColumns)) {
+  if (!convCols.includes(column)) {
+    db.exec(`ALTER TABLE conversations ADD COLUMN ${column} ${type}`);
+  }
+}
 
 // The original schema had UNIQUE(channel, external_id), which meant one person
 // could not have a chat with two accounts on the same channel (for example the
@@ -216,7 +234,14 @@ if (convTableSql && /UNIQUE\s*\(\s*channel\s*,\s*external_id\s*\)/i.test(convTab
         telegram_user_id TEXT,
         telegram_username TEXT,
         telegram_phone TEXT,
-        telegram_photo_checked INTEGER NOT NULL DEFAULT 0
+        telegram_photo_checked INTEGER NOT NULL DEFAULT 0,
+        ad_id TEXT,
+        ad_ref TEXT,
+        ad_source TEXT,
+        ad_campaign TEXT,
+        ad_title TEXT,
+        ad_content TEXT,
+        ad_raw TEXT
       )
     `);
     db.exec(`
@@ -224,13 +249,15 @@ if (convTableSql && /UNIQUE\s*\(\s*channel\s*,\s*external_id\s*\)/i.test(convTab
         id, channel, external_id, contact_name, status, assigned_agent_id, unread,
         last_message_at, created_at, note, photo, connection_id, assign_pending, blocked,
         pinned_message_id, archived, pinned_at, deleted_at, deleted_by, deleted_by_name,
-        telegram_user_id, telegram_username, telegram_phone, telegram_photo_checked
+        telegram_user_id, telegram_username, telegram_phone, telegram_photo_checked,
+        ad_id, ad_ref, ad_source, ad_campaign, ad_title, ad_content, ad_raw
       )
       SELECT
         id, channel, external_id, contact_name, status, assigned_agent_id, unread,
         last_message_at, created_at, note, photo, connection_id, assign_pending, blocked,
         pinned_message_id, archived, pinned_at, deleted_at, deleted_by, deleted_by_name,
-        telegram_user_id, telegram_username, telegram_phone, telegram_photo_checked
+        telegram_user_id, telegram_username, telegram_phone, telegram_photo_checked,
+        ad_id, ad_ref, ad_source, ad_campaign, ad_title, ad_content, ad_raw
       FROM conversations
     `);
     db.exec('DROP TABLE conversations');
@@ -605,7 +632,62 @@ function listAllAppSecrets() {
 }
 
 // ------------------------------------------------------- conversations
-function findOrCreateConversation({ channel, externalId, contactName, photo, connectionId }) {
+// Normalizes the different referral shapes Meta sends for click-to-message ads:
+// Messenger/IG `message.referral` / `postback.referral` and WhatsApp CTWA
+// `messages[].referral` (with UTM fields).
+function normalizeAd(ad) {
+  if (!ad || typeof ad !== 'object' || Array.isArray(ad)) return null;
+  const str = (value) => {
+    if (value == null || typeof value === 'object') return null;
+    const text = String(value).trim();
+    return text ? text.slice(0, 500) : null;
+  };
+  // Messenger/Instagram ad referrals may include an `ads_context_data` object
+  // with the ad title; WhatsApp CTWA referrals carry the same data as UTM
+  // fields on the referral itself.
+  const ctx = ad.ads_context_data && typeof ad.ads_context_data === 'object' ? ad.ads_context_data : {};
+  const normalized = {
+    ad_id: str(ad.ad_id || ad.source_id || ad.adId || ctx.ad_id),
+    ad_ref: str(ad.ref),
+    ad_source: str(ad.source || ad.source_type || ad.utm_source || ad.origin_type),
+    ad_campaign: str(ad.utm_campaign || ad.campaign_id || ctx.campaign_id),
+    ad_title: str(ad.ad_title || ad.title || ctx.ad_title),
+    ad_content: str(ad.utm_content || ad.utm_term || ad.ad_name || ctx.ad_name),
+    ad_raw: null,
+  };
+  if (!Object.values(normalized).some(Boolean)) return null;
+  try {
+    normalized.ad_raw = JSON.stringify(ad).slice(0, 4000);
+  } catch {}
+  return normalized;
+}
+
+// Keep the first known source of a chat. Later messages in the same thread
+// often carry no referral at all, and a repeat ad click should not erase how
+// the customer originally reached us.
+function setConversationAd(id, ad) {
+  const values = normalizeAd(ad);
+  if (!values) return getConversation(id);
+  const current = db.prepare(
+    'SELECT ad_id, ad_ref, ad_source, ad_campaign, ad_title, ad_content, ad_raw FROM conversations WHERE id = ?'
+  ).get(id);
+  if (!current) return null;
+  const sets = [];
+  const params = [];
+  for (const [column, value] of Object.entries(values)) {
+    if (value && !current[column]) {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    }
+  }
+  if (sets.length) {
+    db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...params, id);
+    touchSnapshot();
+  }
+  return getConversation(id);
+}
+
+function findOrCreateConversation({ channel, externalId, contactName, photo, connectionId, ad }) {
   const existing = db.prepare(
     'SELECT * FROM conversations WHERE channel = ? AND external_id = ? AND connection_id IS ?'
   ).get(channel, externalId, connectionId || null);
@@ -617,6 +699,7 @@ function findOrCreateConversation({ channel, externalId, contactName, photo, con
     if (photo && photo !== existing.photo) {
       db.prepare('UPDATE conversations SET photo = ? WHERE id = ?').run(photo, existing.id);
     }
+    if (ad) setConversationAd(existing.id, ad);
     return db.prepare('SELECT * FROM conversations WHERE id = ?').get(existing.id);
   }
 
@@ -629,15 +712,27 @@ function findOrCreateConversation({ channel, externalId, contactName, photo, con
       db.prepare('UPDATE conversations SET connection_id = ? WHERE id = ?').run(connectionId, legacy.id);
       if (contactName && contactName !== legacy.contact_name) db.prepare('UPDATE conversations SET contact_name = ? WHERE id = ?').run(contactName, legacy.id);
       if (photo && photo !== legacy.photo) db.prepare('UPDATE conversations SET photo = ? WHERE id = ?').run(photo, legacy.id);
+      if (ad) setConversationAd(legacy.id, ad);
       return db.prepare('SELECT * FROM conversations WHERE id = ?').get(legacy.id);
     }
   }
 
   const t = now();
+  const adValues = normalizeAd(ad);
   db.prepare(
-    `INSERT INTO conversations (channel, external_id, contact_name, photo, connection_id, created_at, last_message_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(channel, externalId, contactName || 'Unknown', photo || null, connectionId || null, t, t);
+    `INSERT INTO conversations (channel, external_id, contact_name, photo, connection_id, created_at, last_message_at,
+       ad_id, ad_ref, ad_source, ad_campaign, ad_title, ad_content, ad_raw)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    channel, externalId, contactName || 'Unknown', photo || null, connectionId || null, t, t,
+    adValues ? adValues.ad_id : null,
+    adValues ? adValues.ad_ref : null,
+    adValues ? adValues.ad_source : null,
+    adValues ? adValues.ad_campaign : null,
+    adValues ? adValues.ad_title : null,
+    adValues ? adValues.ad_content : null,
+    adValues ? adValues.ad_raw : null
+  );
 
   return db.prepare('SELECT * FROM conversations WHERE channel = ? AND external_id = ? AND connection_id IS ?')
     .get(channel, externalId, connectionId || null);
@@ -662,6 +757,7 @@ function setTelegramIdentity(id, { userId, username, phone, photo, photoChecked 
 
 const CONVERSATION_FIELDS = `c.id, c.channel, c.external_id, c.contact_name, c.status, c.note, c.photo,
   c.telegram_user_id, c.telegram_username, c.telegram_phone, c.telegram_photo_checked,
+  c.ad_id, c.ad_ref, c.ad_source, c.ad_campaign, c.ad_title, c.ad_content,
   c.unread, c.last_message_at, c.created_at, c.connection_id, c.assign_pending, c.blocked, c.pinned_message_id,
   c.archived, c.pinned_at, c.deleted_at, c.deleted_by, c.deleted_by_name,
   pm.body AS pinned_message_body, pm.sender AS pinned_message_sender, pm.media_type AS pinned_message_media_type, pm.deleted_at AS pinned_message_deleted_at,
@@ -1023,6 +1119,7 @@ module.exports = {
   listAllVerifyTokens,
   listAllAppSecrets,
   findOrCreateConversation,
+  setConversationAd,
   setTelegramIdentity,
   listConversations,
   assignmentCounts,

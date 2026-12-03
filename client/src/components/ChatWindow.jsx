@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { channelOf, formatClock, formatFull } from '../channels';
+import { adLabel, adTooltip, channelOf, formatClock, formatFull } from '../channels';
 import { api, uploadFile } from '../api';
 import Avatar from './Avatar.jsx';
 
@@ -550,6 +550,15 @@ export default function ChatWindow({
             </div>
           </button>
           <div className="flex shrink-0 items-center gap-1">
+            {adLabel(active) ? (
+              <span
+                className="hidden max-w-[13rem] items-center gap-1 truncate rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-700 lg:inline-flex"
+                title={adTooltip(active)}
+              >
+                <span aria-hidden="true">📣</span>
+                <span className="truncate">{adLabel(active)}</span>
+              </span>
+            ) : null}
             <span className={`hidden rounded-full px-2 py-0.5 text-[10px] font-medium capitalize sm:inline-flex ${statusBadge}`}>{active.status}</span>
             {isStaff && (
               <select onChange={handleStatusAction} defaultValue="" className="hidden rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 lg:block">
@@ -716,6 +725,15 @@ export default function ChatWindow({
             <div className="mt-4 flex items-center gap-3"><Avatar name={active.contact_name} photo={active.photo} className="h-14 w-14 text-lg" /><div className="min-w-0"><p className="truncate font-semibold text-slate-800">{active.contact_name}</p><p className="truncate text-sm text-slate-500">{active.external_id}</p></div></div>
             <dl className="mt-4 space-y-2 text-sm">
               <DetailRow label="Channel" value={channel.label} />
+              {adLabel(active) && (
+                <>
+                  <DetailRow label="Came from ad" value={adLabel(active)} />
+                  {active.ad_campaign && <DetailRow label="Campaign" value={active.ad_campaign} />}
+                  {active.ad_ref && active.ad_ref !== adLabel(active) && <DetailRow label="Ad ref" value={active.ad_ref} />}
+                  {active.ad_id && <DetailRow label="Ad ID" value={active.ad_id} />}
+                  {active.ad_source && <DetailRow label="Ad source" value={active.ad_source} />}
+                </>
+              )}
               {active.channel === 'telegram' && (
                 <>
                   <DetailRow label="Telegram ID" value={active.telegram_user_id || active.external_id} />

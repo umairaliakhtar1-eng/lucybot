@@ -66,6 +66,20 @@ function messageBodyFromMessagingEvent(msg) {
   return null;
 }
 
+// Click-to-message ads put a referral object on the message (or postback)
+// event. Meta uses this for Messenger and Instagram ads; WhatsApp click-to-
+// WhatsApp ads send their own referral shape on each message.
+function referralFromMessagingEvent(event) {
+  const candidates = [
+    event && event.referral,
+    event && event.message && event.message.referral,
+    event && event.postback && event.postback.referral,
+  ];
+  return candidates.find(
+    (ref) => ref && typeof ref === 'object' && Object.keys(ref).length
+  ) || null;
+}
+
 // Along with emoji/sticker messages, Messenger sometimes sends a profile
 // picture CDN URL in attachments. Storing it as media used to produce a long
 // "📄 https://scontent...stp=cp0_dst-jpg...&_nc_cat=1" link in the chat.
@@ -122,16 +136,29 @@ async function ingestMessaging(object, event, accountId) {
 
   // Store the photo only on facebook/webhook-first contact; for instagram the
   // scoped-user node usually has no profile_pic, so photo stays null there.
+  const referral = referralFromMessagingEvent(event);
   const conversation = db.findOrCreateConversation({
     channel,
     externalId: extId,
     contactName: info.name,
     photo: info.photo,
     connectionId: connection && connection.id,
+    ad: referral,
   });
+  if (referral) {
+    console.log(
+      `[webhook] ${channel} ad referral for ${info.name}: ${referral.ad_id || referral.ref || referral.source || 'unknown'}`
+    );
+  }
 
-  db.incrementUnread(conversation.id, false);
-  db.reopenIfResolved(conversation.id);
+  // A `messaging_referrals` event carries only ad attribution, not a message.
+  // Create/label the conversation but do not mark it unread until the actual
+  // message arrives.
+  const hasMessageContent = Boolean(event.message || event.postback);
+  if (hasMessageContent) {
+    db.incrementUnread(conversation.id, false);
+    db.reopenIfResolved(conversation.id);
+  }
 
   const rawAttachments = Array.isArray(msg.attachments) ? msg.attachments : [];
   const attachments = realMessagingAttachments(msg);
@@ -223,13 +250,23 @@ function ingestWhatsApp(entry) {
 
       const contact = contacts.find((c) => String(c.wa_id) === String(from));
       const name = (contact && contact.profile && contact.profile.name) || from;
+      const referral =
+        msg.referral && typeof msg.referral === 'object' && Object.keys(msg.referral).length
+          ? msg.referral
+          : null;
 
       const conversation = db.findOrCreateConversation({
         channel: 'whatsapp',
         externalId: from,
         contactName: name,
         connectionId: connection && connection.id,
+        ad: referral,
       });
+      if (referral) {
+        console.log(
+          `[webhook] whatsapp ad referral for ${name}: ${referral.source_id || referral.ref || referral.source_type || 'unknown'}`
+        );
+      }
 
       db.incrementUnread(conversation.id, false);
       db.reopenIfResolved(conversation.id);

@@ -79,6 +79,30 @@ To import them:
   viewing — new webhook messages remain unread as usual)
 - **WhatsApp** has no history API — only new messages arrive there
 
+### Ad attribution — "which ad did this client come from?"
+
+When a customer clicks a **click-to-message / click-to-WhatsApp ad** and starts a
+chat, Meta includes the ad referral in the webhook. The inbox captures it
+automatically — no manual entry is needed:
+
+- **Facebook / Instagram ads:** `referral` from the message or postback
+  (`ad_id`, `ref`, `source`, and any ad title/campaign data Meta sends).
+- **WhatsApp ads:** the CTWA referral (`source_id`, `source_type`, `ref`,
+  `utm_campaign`, `utm_content`, etc.).
+
+The first known source is kept for the chat, so follow-up messages do not erase
+it. It is shown as a 📣 **violet badge** in the chat list and chat header, and
+with the full details (ad name/ref, campaign, ad ID, source) under
+**Customer Details**.
+
+> Old chats imported with "Old chats sync" do not have ad data — Meta's history
+> API does not return referral information. Attribution starts working for new
+> ad clicks after the webhook is connected.
+>
+> Existing connections: click **Subscribe on Meta** once more so the
+> `messaging_referrals` webhook field is added to the subscription. WhatsApp
+> does not need this (the referral arrives with the normal `messages` webhook).
+
 ### Tokens are secure
 
 - Tokens are encrypted in the database with **AES-256-GCM** (the key is derived

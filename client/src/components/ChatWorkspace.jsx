@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext.jsx';
-import { channelOf, formatTime } from '../channels';
+import { adLabel, adTooltip, channelOf, formatTime } from '../channels';
 import ChatWindow from './ChatWindow.jsx';
 import Avatar from './Avatar.jsx';
 
@@ -22,7 +22,9 @@ function conversationsSignature(list) {
           c.assigned_agent_id || 0
         }:${c.assign_pending || 0}:${(c.note || '').length}:${
           c.contact_name || ''
-        }:${c.photo || ''}`
+        }:${c.photo || ''}:${c.ad_id || ''}:${c.ad_ref || ''}:${
+          c.ad_source || ''
+        }:${c.ad_campaign || ''}:${c.ad_title || ''}:${c.ad_content || ''}`
     )
     .join('|');
 }
@@ -750,13 +752,24 @@ export default function ChatWorkspace({ agentView = false }) {
                         )}
                       </div>
                     </div>
-                    {!agentView && (
+                    {(!agentView || adLabel(c)) && (
                       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
-                        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: ch.color }} />{ch.short || ch.label}</span>
-                        {c.channel === 'telegram' && (
+                        {!agentView && (
+                          <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: ch.color }} />{ch.short || ch.label}</span>
+                        )}
+                        {adLabel(c) ? (
+                          <span
+                            className="inline-flex max-w-[9rem] items-center gap-1 truncate rounded bg-violet-100 px-1.5 py-0.5 font-semibold text-violet-700"
+                            title={adTooltip(c)}
+                          >
+                            <span aria-hidden="true">📣</span>
+                            <span className="truncate">{adLabel(c)}</span>
+                          </span>
+                        ) : null}
+                        {!agentView && c.channel === 'telegram' && (
                           <span className="truncate">{c.telegram_username ? `@${c.telegram_username}` : (c.telegram_user_id || c.external_id)}</span>
                         )}
-                        {isStaff && <span className="truncate">{c.assigned_agent_name || 'Unassigned'}</span>}
+                        {!agentView && isStaff && <span className="truncate">{c.assigned_agent_name || 'Unassigned'}</span>}
                       </div>
                     )}
                   </div>

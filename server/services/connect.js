@@ -94,6 +94,10 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
   // "(#15) app access_token" error. The app secret is only available when it
   // has been saved in the connection.
   const appAccessToken = creds.appSecret ? `${creds.appId}|${creds.appSecret}` : creds.token;
+  // `messaging_referrals` is what Meta uses for click-to-message ad referral
+  // events (the ad id/ref attached to a new conversation).
+  const webhookFields =
+    channel === 'whatsapp' ? 'messages' : 'messages,messaging_postbacks,messaging_referrals';
 
   try {
     // Step 1: app-level webhook subscription
@@ -102,7 +106,7 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
       `?object=${encodeURIComponent(object)}` +
       `&callback_url=${encodeURIComponent(callbackUrl)}` +
       `&verify_token=${encodeURIComponent(verifyToken)}` +
-      `&fields=${encodeURIComponent('messages')}` +
+      `&fields=${encodeURIComponent(webhookFields)}` +
       `&access_token=${encodeURIComponent(appAccessToken)}`;
 
     const res = await fetch(url, { method: 'POST' });
@@ -137,7 +141,8 @@ async function subscribeAccount(channel, creds) {
   try {
     // Meta requires `subscribed_fields` explicitly, otherwise:
     // "(#100) The parameter subscribed_fields is required."
-    const fields = channel === 'whatsapp' ? 'messages' : 'messages,messaging_postbacks';
+    const fields =
+      channel === 'whatsapp' ? 'messages' : 'messages,messaging_postbacks,messaging_referrals';
     const url =
       `${graphUrl(host, `${node}/subscribed_apps`)}` +
       `?subscribed_fields=${encodeURIComponent(fields)}` +
