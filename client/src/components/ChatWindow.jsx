@@ -221,6 +221,95 @@ function dayLabel(ts) {
   return d.toLocaleDateString([], { month: 'long', day: 'numeric', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
 }
 
+// Shared Scripts (canned replies) list. Used both in the composer popover and
+// in the right sidebar, where there is more room to keep every script visible.
+function ScriptsPanel({
+  scripts,
+  canManage,
+  busy,
+  active,
+  form,
+  setForm,
+  onSave,
+  saving,
+  onUse,
+  onDelete,
+  bordered = true,
+  showFooter = true,
+}) {
+  return (
+    <div className={bordered ? 'overflow-hidden rounded-xl border border-slate-200 bg-white' : ''}>
+      <div className={`flex items-center justify-between ${bordered ? 'border-b border-slate-100 px-3 py-2' : 'mb-2'}`}>
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Scripts</p>
+        {canManage && !form && (
+          <button
+            type="button"
+            onClick={() => setForm({ id: null, title: '', body: '' })}
+            className="rounded-lg bg-brand-soft px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand hover:text-white"
+          >
+            + New
+          </button>
+        )}
+      </div>
+      {form && (
+        <div className={`${bordered ? 'border-b border-slate-100 bg-slate-50 px-3 py-2' : 'mb-2 rounded-lg bg-slate-50 p-2'}`}>
+          <input
+            value={form.title}
+            onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+            placeholder="Title (e.g. Greeting)"
+            className="mb-1.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-sky-300"
+          />
+          <textarea
+            value={form.body}
+            onChange={(e) => setForm((f) => ({ ...f, body: e.target.value }))}
+            rows={3}
+            placeholder="Message jo client ko bhejna hai..."
+            className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-sky-300"
+          />
+          <div className="mt-1.5 flex justify-end gap-1.5">
+            <button type="button" onClick={() => setForm(null)} className="rounded-lg px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-200">Cancel</button>
+            <button type="button" onClick={onSave} disabled={saving} className="rounded-lg bg-brand px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">
+              {form.id ? 'Save' : 'Add'}
+            </button>
+          </div>
+        </div>
+      )}
+      <div className={bordered ? 'max-h-64 overflow-y-auto' : 'max-h-72 space-y-1 overflow-y-auto'}>
+        {scripts.length === 0 && !form && (
+          <p className={`${bordered ? 'px-3 py-4' : 'py-3'} text-center text-xs text-slate-400`}>
+            Abhi koi script nahi.{canManage ? ' + New se add karein.' : ''}
+          </p>
+        )}
+        {scripts.map((s) => (
+          <div
+            key={s.id}
+            className={`flex items-start gap-1 hover:bg-slate-50 ${bordered ? 'border-b border-slate-50 px-2 py-1.5 last:border-0' : 'rounded-lg border border-slate-100 px-2 py-1.5'}`}
+          >
+            <button
+              type="button"
+              onClick={() => onUse(s)}
+              disabled={busy || !active}
+              className="min-w-0 flex-1 rounded-lg px-1.5 py-1 text-left disabled:opacity-50"
+              title="Click to send this script"
+            >
+              <p className="truncate text-xs font-semibold text-slate-700">{s.title}</p>
+              <p className="line-clamp-2 text-[11px] leading-4 text-slate-500">{s.body}</p>
+            </button>
+            {canManage && (
+              <div className="flex shrink-0 flex-col gap-0.5">
+                <button type="button" onClick={() => setForm({ id: s.id, title: s.title, body: s.body })} className="rounded px-1 text-[11px] text-slate-400 hover:text-brand" title="Edit">✎</button>
+                <button type="button" onClick={() => onDelete(s)} className="rounded px-1 text-[11px] text-slate-400 hover:text-rose-500" title="Delete">🗑</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {showFooter && <p className="border-t border-slate-100 px-3 py-1.5 text-[10px] text-slate-400">Click a script to send it instantly</p>}
+    </div>
+  );
+}
+
 export default function ChatWindow({
   active,
   messages,
@@ -745,71 +834,19 @@ export default function ChatWindow({
                     ⚡
                   </button>
                   {scriptsOpen && (
-                    <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
-                      <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
-                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Scripts</p>
-                        {canManageScripts && !scriptForm && (
-                          <button
-                            type="button"
-                            onClick={() => setScriptForm({ id: null, title: '', body: '' })}
-                            className="rounded-lg bg-brand-soft px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand hover:text-white"
-                          >
-                            + New
-                          </button>
-                        )}
-                      </div>
-                      {scriptForm && (
-                        <div className="border-b border-slate-100 bg-slate-50 px-3 py-2">
-                          <input
-                            value={scriptForm.title}
-                            onChange={(e) => setScriptForm((f) => ({ ...f, title: e.target.value }))}
-                            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
-                            placeholder="Title (e.g. Greeting)"
-                            className="mb-1.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-sky-300"
-                          />
-                          <textarea
-                            value={scriptForm.body}
-                            onChange={(e) => setScriptForm((f) => ({ ...f, body: e.target.value }))}
-                            rows={3}
-                            placeholder="Message jo client ko bhejna hai..."
-                            className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-sky-300"
-                          />
-                          <div className="mt-1.5 flex justify-end gap-1.5">
-                            <button type="button" onClick={() => setScriptForm(null)} className="rounded-lg px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-200">Cancel</button>
-                            <button type="button" onClick={saveScript} disabled={scriptSaving} className="rounded-lg bg-brand px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">
-                              {scriptForm.id ? 'Save' : 'Add'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                      <div className="max-h-64 overflow-y-auto">
-                        {scripts.length === 0 && !scriptForm && (
-                          <p className="px-3 py-4 text-center text-xs text-slate-400">
-                            Abhi koi script nahi.{canManageScripts ? ' + New se add karein.' : ''}
-                          </p>
-                        )}
-                        {scripts.map((s) => (
-                          <div key={s.id} className="flex items-start gap-1 border-b border-slate-50 px-2 py-1.5 last:border-0 hover:bg-slate-50">
-                            <button
-                              type="button"
-                              onClick={() => sendScript(s)}
-                              disabled={scriptBusy || !active}
-                              className="min-w-0 flex-1 rounded-lg px-1.5 py-1 text-left disabled:opacity-50"
-                              title="Click to send this script"
-                            >
-                              <p className="truncate text-xs font-semibold text-slate-700">{s.title}</p>
-                              <p className="line-clamp-2 text-[11px] leading-4 text-slate-500">{s.body}</p>
-                            </button>
-                            {canManageScripts && (
-                              <div className="flex shrink-0 flex-col gap-0.5">
-                                <button type="button" onClick={() => setScriptForm({ id: s.id, title: s.title, body: s.body })} className="rounded px-1 text-[11px] text-slate-400 hover:text-brand" title="Edit">✎</button>
-                                <button type="button" onClick={() => removeScript(s)} className="rounded px-1 text-[11px] text-slate-400 hover:text-rose-500" title="Delete">🗑</button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                      <p className="border-t border-slate-100 px-3 py-1.5 text-[10px] text-slate-400">Click a script to send it instantly</p>
+                    <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(22rem,calc(100vw-1.5rem))] shadow-xl">
+                      <ScriptsPanel
+                        scripts={scripts}
+                        canManage={canManageScripts}
+                        busy={scriptBusy}
+                        active={active}
+                        form={scriptForm}
+                        setForm={setScriptForm}
+                        onSave={saveScript}
+                        saving={scriptSaving}
+                        onUse={sendScript}
+                        onDelete={removeScript}
+                      />
                     </div>
                   )}
                 </div>
@@ -860,6 +897,22 @@ export default function ChatWindow({
             </div>
           ))}
           {!notes.length && <p className="p-2 text-xs text-slate-400">No notes yet.</p>}
+          <div className="mt-3 border-t border-slate-100 pt-3">
+            <ScriptsPanel
+              scripts={scripts}
+              canManage={canManageScripts}
+              busy={scriptBusy}
+              active={active}
+              form={scriptForm}
+              setForm={setScriptForm}
+              onSave={saveScript}
+              saving={scriptSaving}
+              onUse={sendScript}
+              onDelete={removeScript}
+              bordered={false}
+              showFooter={false}
+            />
+          </div>
         </div>
         {canAssign && (
           <form onSubmit={submitForward} onPaste={onPasteForward} onDragOver={(e) => e.preventDefault()} onDrop={onDropForward} className="border-t border-slate-200 p-3">
