@@ -28,6 +28,38 @@ async function resolveAccountLabel(channel, accountId, token, fallback, apiHost)
   }
 }
 
+// Extra connections can be seeded from a JSON env var. This is useful when a
+// second Meta app/page is added: the regular PAGE_* env vars stay untouched, so
+// existing connections are not replaced.
+//
+// EXTRA_CONNECTIONS=[{"channel":"facebook","name":"Gemini Trades","account_id":"123","token":"EAA...","app_id":"456","app_secret":"...","verify_token":"..."}]
+function extraConnectionsFromEnv() {
+  const raw = process.env.EXTRA_CONNECTIONS;
+  if (!raw) return [];
+  let list;
+  try {
+    list = JSON.parse(raw);
+  } catch (err) {
+    console.warn(`[bootstrap] EXTRA_CONNECTIONS is not valid JSON: ${err.message}`);
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item) => item && item.channel && item.account_id && item.token)
+    .map((item) => ({
+      channel: item.channel,
+      accountId: String(item.account_id),
+      token: item.token,
+      appId: item.app_id || config.appId,
+      appSecret: item.app_secret || config.appSecret,
+      apiHost: item.api_host || (item.channel === 'instagram' ? 'instagram' : 'facebook'),
+      verifyToken: item.verify_token || config.verifyToken,
+      extra: item.extra || {},
+      fallbackName: item.name || `${item.channel} (env)`,
+      fixedName: Boolean(item.name),
+    }));
+}
+
 // Candidate sources (from .env only, DB connections do not count here).
 function envCandidates() {
   const out = [];
@@ -87,6 +119,7 @@ function envCandidates() {
       extra: {},
     });
   }
+  out.push(...extraConnectionsFromEnv());
   return out;
 }
 
@@ -114,7 +147,11 @@ async function seedFromEnv() {
         name;
     } else {
       if (!accountId) continue;
-      name = await resolveAccountLabel(cand.channel, accountId, cand.token, cand.fallbackName, cand.apiHost);
+      // Extra connections may carry an explicit label; do not overwrite it
+      // with a Graph API lookup (which can fail for a restricted page).
+      if (!cand.fixedName) {
+        name = await resolveAccountLabel(cand.channel, accountId, cand.token, cand.fallbackName, cand.apiHost);
+      }
     }
 
     // Skip if a connection for the same channel+account already exists.
@@ -130,6 +167,7 @@ async function seedFromEnv() {
       token: cand.token,
       appId: cand.appId,
       appSecret: cand.appSecret,
+      verifyToken: cand.verifyToken,
       apiHost: cand.apiHost,
       extra: cand.extra,
     });
