@@ -77,6 +77,21 @@ CREATE TABLE IF NOT EXISTS connections (
 );
 
 CREATE INDEX IF NOT EXISTS idx_conn_channel ON connections(channel, enabled);
+
+CREATE TABLE IF NOT EXISTS scripts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_by INTEGER REFERENCES agents(id),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_scripts_created ON scripts(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
 `);
 
 // -------------------------------------------------- additive migrations
@@ -1127,6 +1142,68 @@ function setPinnedMessage(conversationId, messageId) {
   return getConversation(conversationId);
 }
 
+// ------------------------------------------------------------ scripts
+function listScripts() {
+  return db.prepare('SELECT id, title, body, created_by, created_at, updated_at FROM scripts ORDER BY updated_at DESC, id DESC').all();
+}
+
+function getScript(id) {
+  return db.prepare('SELECT id, title, body, created_by, created_at, updated_at FROM scripts WHERE id = ?').get(id) || null;
+}
+
+function createScript({ title, body, createdBy = null }) {
+  const t = now();
+  const r = db
+    .prepare('INSERT INTO scripts (title, body, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(String(title || '').trim(), String(body || ''), createdBy || null, t, t);
+  touchSnapshot();
+  return getScript(Number(r.lastInsertRowid));
+}
+
+function updateScript(id, { title, body }) {
+  const existing = getScript(id);
+  if (!existing) return null;
+  const t = now();
+  db.prepare('UPDATE scripts SET title = ?, body = ?, updated_at = ? WHERE id = ?').run(
+    title !== undefined ? String(title).trim() : existing.title,
+    body !== undefined ? String(body) : existing.body,
+    t,
+    id
+  );
+  touchSnapshot();
+  return getScript(id);
+}
+
+function deleteScript(id) {
+  const r = db.prepare('DELETE FROM scripts WHERE id = ?').run(id);
+  if (r.changes) touchSnapshot();
+  return r.changes > 0;
+}
+
+function seedDefaultScripts() {
+  // Seed once per database. A marker prevents deleted defaults from coming
+  // back on every restart, while still giving existing installs their first
+  // set of sample scripts.
+  const seeded = db.prepare("SELECT value FROM app_meta WHERE key = 'scripts_seeded'").get();
+  if (seeded) return [];
+  const markSeeded = () =>
+    db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('scripts_seeded', '1')").run();
+  const count = db.prepare('SELECT COUNT(*) AS c FROM scripts').get();
+  if ((count && count.c) > 0) {
+    markSeeded();
+    return [];
+  }
+  const defaults = [
+    { title: 'Greeting', body: 'Assalam o Alaikum! Main aap ki kaise madad kar sakta/sakti hoon?' },
+    { title: 'Details', body: 'Aap apna naam aur required details share kar dein, main guide karta/karti hoon.' },
+    { title: 'Payment', body: 'Payment details share kar dein ya screenshot bhej dein, main confirm kar deta/deti hoon.' },
+    { title: 'Follow up', body: 'Aap ka response pending hai. Jab free hon to reply kar dein, main yahin available hoon.' },
+  ];
+  const created = defaults.map((s) => createScript({ title: s.title, body: s.body, createdBy: null }));
+  markSeeded();
+  return created;
+}
+
 module.exports = {
   db,
   seedAdmin,
@@ -1179,5 +1256,11 @@ module.exports = {
   setConversationTimestamps,
   setConversationBlocked,
   setPinnedMessage,
+  listScripts,
+  getScript,
+  createScript,
+  updateScript,
+  deleteScript,
+  seedDefaultScripts,
   now,
 };

@@ -27,6 +27,7 @@ async function main() {
 
   db.seedAdmin();
   db.seedOwner();
+  try { db.seedDefaultScripts(); } catch (e) { console.warn('[scripts] seed failed:', e.message); }
 
   // A consistent backup of the DB is made on every server start (WAL-safe).
   // On failure, just warn — it does not stop the server from starting.

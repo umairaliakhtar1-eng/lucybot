@@ -247,10 +247,16 @@ export default function ChatWindow({
   isStaff,
   isOwner,
   showAgent,
+  canManageScripts,
 }) {
   const [text, setText] = useState('');
   const [pending, setPending] = useState([]);
   const [sending, setSending] = useState(false);
+  const [scripts, setScripts] = useState([]);
+  const [scriptsOpen, setScriptsOpen] = useState(false);
+  const [scriptBusy, setScriptBusy] = useState(false);
+  const [scriptSaving, setScriptSaving] = useState(false);
+  const [scriptForm, setScriptForm] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [forwardAgent, setForwardAgent] = useState('');
   const [forwardNote, setForwardNote] = useState('');
@@ -270,6 +276,7 @@ export default function ChatWindow({
   const textRef = useRef(null);
   const forwardFileRef = useRef(null);
   const scrollRef = useRef(null);
+  const scriptPopRef = useRef(null);
   const msgListRef = useRef(null);
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
@@ -289,7 +296,33 @@ export default function ChatWindow({
     setLightbox(null);
     setOptimistic([]);
     setMenu(null);
+    setScriptsOpen(false);
+    setScriptForm(null);
   }, [active?.id]);
+
+  // Scripts (canned replies) are shared by all agents; only admins/owner can
+  // add, edit or delete them.
+  useEffect(() => {
+    let cancelled = false;
+    api.scripts()
+      .then((data) => { if (!cancelled) setScripts(data.scripts || []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!scriptsOpen) return;
+    const onDown = (e) => {
+      if (scriptPopRef.current && !scriptPopRef.current.contains(e.target)) setScriptsOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setScriptsOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [scriptsOpen]);
 
   useEffect(() => {
     if (!menu) return;
@@ -474,6 +507,59 @@ export default function ChatWindow({
     }
   }
 
+  async function refreshScripts() {
+    try {
+      const data = await api.scripts();
+      setScripts(data.scripts || []);
+    } catch {
+      /* keep the current list */
+    }
+  }
+
+  async function sendScript(script) {
+    if (!active || scriptBusy || !script?.body) return;
+    setScriptBusy(true);
+    try {
+      await onSend(script.body, null);
+      setScriptsOpen(false);
+    } catch {
+      /* onSend already surfaced the error */
+    } finally {
+      setScriptBusy(false);
+    }
+  }
+
+  async function saveScript() {
+    if (!scriptForm) return;
+    const title = String(scriptForm.title || '').trim();
+    const body = String(scriptForm.body || '').trim();
+    if (!title || !body) {
+      onError?.('Script ka title aur message zaroori hai');
+      return;
+    }
+    setScriptSaving(true);
+    try {
+      if (scriptForm.id) await api.updateScript(scriptForm.id, { title, body });
+      else await api.createScript({ title, body });
+      await refreshScripts();
+      setScriptForm(null);
+    } catch (err) {
+      onError?.(err.message);
+    } finally {
+      setScriptSaving(false);
+    }
+  }
+
+  async function removeScript(script) {
+    if (!window.confirm(`Delete script "${script.title}"?`)) return;
+    try {
+      await api.deleteScript(script.id);
+      await refreshScripts();
+    } catch (err) {
+      onError?.(err.message);
+    }
+  }
+
   async function retryMessage(m) {
     if (!m.localPayload) return;
     setOptimistic((prev) => prev.map((x) => x.id === m.id ? { ...x, localStatus: 'sending', localError: null } : x));
@@ -647,6 +733,87 @@ export default function ChatWindow({
             <div className="flex items-end gap-2">
               <input ref={fileRef} type="file" accept="image/*,video/*,.pdf,.txt,.doc,.docx,.xls,.xlsx,.zip" multiple hidden onChange={(e) => { addFiles(e.target.files || []); if (fileRef.current) fileRef.current.value = ''; }} />
               {!editing && <button type="button" onClick={() => fileRef.current?.click()} className="mb-0.5 rounded-full p-2.5 text-slate-500 hover:bg-slate-100" title="Attach">📎</button>}
+              {!editing && (
+                <div className="relative" ref={scriptPopRef}>
+                  <button
+                    type="button"
+                    onClick={() => { setScriptsOpen((o) => !o); setScriptForm(null); }}
+                    className={`mb-0.5 rounded-full p-2.5 hover:bg-slate-100 ${scriptsOpen ? 'bg-sky-100 text-brand' : 'text-slate-500'}`}
+                    title="Scripts (quick replies)"
+                    aria-label="Scripts"
+                  >
+                    ⚡
+                  </button>
+                  {scriptsOpen && (
+                    <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+                      <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Scripts</p>
+                        {canManageScripts && !scriptForm && (
+                          <button
+                            type="button"
+                            onClick={() => setScriptForm({ id: null, title: '', body: '' })}
+                            className="rounded-lg bg-brand-soft px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand hover:text-white"
+                          >
+                            + New
+                          </button>
+                        )}
+                      </div>
+                      {scriptForm && (
+                        <div className="border-b border-slate-100 bg-slate-50 px-3 py-2">
+                          <input
+                            value={scriptForm.title}
+                            onChange={(e) => setScriptForm((f) => ({ ...f, title: e.target.value }))}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                            placeholder="Title (e.g. Greeting)"
+                            className="mb-1.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-sky-300"
+                          />
+                          <textarea
+                            value={scriptForm.body}
+                            onChange={(e) => setScriptForm((f) => ({ ...f, body: e.target.value }))}
+                            rows={3}
+                            placeholder="Message jo client ko bhejna hai..."
+                            className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-sky-300"
+                          />
+                          <div className="mt-1.5 flex justify-end gap-1.5">
+                            <button type="button" onClick={() => setScriptForm(null)} className="rounded-lg px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-200">Cancel</button>
+                            <button type="button" onClick={saveScript} disabled={scriptSaving} className="rounded-lg bg-brand px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">
+                              {scriptForm.id ? 'Save' : 'Add'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="max-h-64 overflow-y-auto">
+                        {scripts.length === 0 && !scriptForm && (
+                          <p className="px-3 py-4 text-center text-xs text-slate-400">
+                            Abhi koi script nahi.{canManageScripts ? ' + New se add karein.' : ''}
+                          </p>
+                        )}
+                        {scripts.map((s) => (
+                          <div key={s.id} className="flex items-start gap-1 border-b border-slate-50 px-2 py-1.5 last:border-0 hover:bg-slate-50">
+                            <button
+                              type="button"
+                              onClick={() => sendScript(s)}
+                              disabled={scriptBusy || !active}
+                              className="min-w-0 flex-1 rounded-lg px-1.5 py-1 text-left disabled:opacity-50"
+                              title="Click to send this script"
+                            >
+                              <p className="truncate text-xs font-semibold text-slate-700">{s.title}</p>
+                              <p className="line-clamp-2 text-[11px] leading-4 text-slate-500">{s.body}</p>
+                            </button>
+                            {canManageScripts && (
+                              <div className="flex shrink-0 flex-col gap-0.5">
+                                <button type="button" onClick={() => setScriptForm({ id: s.id, title: s.title, body: s.body })} className="rounded px-1 text-[11px] text-slate-400 hover:text-brand" title="Edit">✎</button>
+                                <button type="button" onClick={() => removeScript(s)} className="rounded px-1 text-[11px] text-slate-400 hover:text-rose-500" title="Delete">🗑</button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      <p className="border-t border-slate-100 px-3 py-1.5 text-[10px] text-slate-400">Click a script to send it instantly</p>
+                    </div>
+                  )}
+                </div>
+              )}
               <textarea
                 ref={textRef}
                 value={text}

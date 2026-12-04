@@ -99,6 +99,45 @@ router.get('/db-status', requireAuth, requireAdmin, async (req, res) => {
   });
 });
 
+// -------------------------------------------------------------------- scripts
+router.get('/scripts', requireAuth, (req, res) => {
+  res.json({ scripts: db.listScripts() });
+});
+
+router.post('/scripts', requireAuth, requireAdmin, (req, res) => {
+  const title = String((req.body && req.body.title) || '').trim();
+  const body = String((req.body && req.body.body) || '').trim();
+  if (!title) return res.status(400).json({ error: 'Title is required' });
+  if (!body) return res.status(400).json({ error: 'Message is required' });
+  const script = db.createScript({ title, body, createdBy: req.agent.id });
+  res.status(201).json({ script });
+});
+
+router.patch('/scripts/:id', requireAuth, requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid script id' });
+  const existing = db.getScript(id);
+  if (!existing) return res.status(404).json({ error: 'Script not found' });
+  const patch = {};
+  if (req.body && req.body.title !== undefined) {
+    patch.title = String(req.body.title || '').trim();
+    if (!patch.title) return res.status(400).json({ error: 'Title is required' });
+  }
+  if (req.body && req.body.body !== undefined) {
+    patch.body = String(req.body.body || '').trim();
+    if (!patch.body) return res.status(400).json({ error: 'Message is required' });
+  }
+  const script = db.updateScript(id, patch);
+  res.json({ script });
+});
+
+router.delete('/scripts/:id', requireAuth, requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid script id' });
+  if (!db.deleteScript(id)) return res.status(404).json({ error: 'Script not found' });
+  res.json({ ok: true });
+});
+
 // ------------------------------------------------------------ conversations
 router.get('/conversations', requireAuth, (req, res) => {
   // Agents only see chats assigned to them, also while searching. Admins and

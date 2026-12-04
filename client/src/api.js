@@ -109,4 +109,8 @@ export const api = {
   pinMessage: (id, messageId) => request(`/conversations/${id}/pin`, { method: 'POST', body: { message_id: messageId } }),
   unpinMessage: (id) => request(`/conversations/${id}/pin`, { method: 'POST', body: { message_id: null } }),
   translate: (text) => request('/translate', { method: 'POST', body: { text } }),
+  scripts: () => request('/scripts'),
+  createScript: (payload) => request('/scripts', { method: 'POST', body: payload }),
+  updateScript: (id, payload) => request(`/scripts/${id}`, { method: 'PATCH', body: payload }),
+  deleteScript: (id) => request(`/scripts/${id}`, { method: 'DELETE' }),
 };

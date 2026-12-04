@@ -925,6 +925,7 @@ export default function ChatWorkspace({ agentView = false }) {
           isStaff={isStaff}
           isOwner={user?.role === 'owner'}
           showAgent={user?.role === 'owner'}
+          canManageScripts={user?.role === 'owner' || user?.role === 'admin'}
         />
       </div>
     </div>
