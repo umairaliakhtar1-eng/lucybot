@@ -116,7 +116,8 @@ function ConnectionCard({ conn, onChanged, onToast }) {
     try {
       const res = await api.subscribeConnection(conn.id, callbackUrl);
       const extra = res.account_linked ? '' : ' (account not linked)';
-      onToast(`${res.webhook} → ${res.object}${extra}`);
+      const fields = res.fields ? ` [${res.fields}]` : '';
+      onToast(`${res.webhook} → ${res.object}${fields}${extra}`);
     } catch (e) {
       onToast(e.message, true);
     } finally {

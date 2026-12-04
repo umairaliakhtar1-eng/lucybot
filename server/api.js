@@ -605,8 +605,10 @@ router.post('/connections/:id/subscribe', requireAuth, requireAdmin, async (req,
     ok: true,
     account_linked: accountResult.ok ? accountResult.success : false,
     account_error: accountResult.ok ? null : accountResult.error,
+    account_fields: accountResult.fields || null,
     webhook: hookResult.message,
     object: hookResult.object,
+    fields: hookResult.fields || null,
   });
 });
 

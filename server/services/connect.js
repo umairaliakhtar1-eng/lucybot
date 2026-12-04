@@ -94,36 +94,64 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
   // "(#15) app access_token" error. The app secret is only available when it
   // has been saved in the connection.
   const appAccessToken = creds.appSecret ? `${creds.appId}|${creds.appSecret}` : creds.token;
-  // `messaging_referrals` is what Meta uses for click-to-message ad referral
-  // events (the ad id/ref attached to a new conversation).
-  const webhookFields =
-    channel === 'whatsapp' ? 'messages' : 'messages,messaging_postbacks,messaging_referrals';
 
   try {
-    // Step 1: app-level webhook subscription
-    const url =
-      `${graphUrl('facebook', `${creds.appId}/subscriptions`)}` +
-      `?object=${encodeURIComponent(object)}` +
-      `&callback_url=${encodeURIComponent(callbackUrl)}` +
-      `&verify_token=${encodeURIComponent(verifyToken)}` +
-      `&fields=${encodeURIComponent(webhookFields)}` +
-      `&access_token=${encodeURIComponent(appAccessToken)}`;
-
-    const res = await fetch(url, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (data.error) {
-      return { ok: false, error: data.error.message || 'Subscription failed' };
-    }
+    // Step 1: app-level webhook subscription. `messaging_referrals` carries the
+    // click-to-message ad referral, but if the app/account does not allow it we
+    // still subscribe to plain messages so the inbox keeps working.
+    const result = await trySubscribe(
+      (fields) =>
+        `${graphUrl('facebook', `${creds.appId}/subscriptions`)}` +
+        `?object=${encodeURIComponent(object)}` +
+        `&callback_url=${encodeURIComponent(callbackUrl)}` +
+        `&verify_token=${encodeURIComponent(verifyToken)}` +
+        `&fields=${encodeURIComponent(fields)}` +
+        `&access_token=${encodeURIComponent(appAccessToken)}`,
+      fieldSetsFor(channel)
+    );
+    if (!result.ok) return result;
 
     return {
       ok: true,
-      success: data.success !== false,
+      success: result.success,
       object,
-      message: data.success === false ? 'Subscription failed' : 'Webhook subscribed',
+      fields: result.fields,
+      message: result.success ? 'Webhook subscribed' : 'Subscription failed',
     };
   } catch (err) {
     return { ok: false, error: err.message };
   }
+}
+
+// Meta accounts differ in which webhook fields they accept. Instagram in
+// particular can reject a subscription as a whole if one field (for example
+// messaging_referrals) is not enabled for that app/account. The inbox must keep
+// working even then, so we try the rich field set first and fall back to plain
+// messages. The ad attribution fields are a bonus, not a requirement.
+const FULL_FIELDS = 'messages,messaging_postbacks,messaging_referrals';
+const BASIC_FIELDS = 'messages,messaging_postbacks';
+const MINIMAL_FIELDS = 'messages';
+
+function fieldSetsFor(channel) {
+  if (channel === 'whatsapp') return [MINIMAL_FIELDS];
+  return [FULL_FIELDS, BASIC_FIELDS, MINIMAL_FIELDS];
+}
+
+// Returns the first field set Meta accepts. Only retries when the error looks
+// like a field/parameter problem; token/permission errors are returned as-is.
+async function trySubscribe(buildUrl, fieldSets) {
+  let lastError = null;
+  for (const fields of fieldSets) {
+    const res = await fetch(buildUrl(fields), { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!data.error) {
+      return { ok: true, success: data.success !== false, fields };
+    }
+    lastError = data.error.message || data.error.type || `Subscription failed (HTTP ${res.status})`;
+    const message = String(lastError).toLowerCase();
+    if (!/field|parameter|unknown|invalid|not supported|#100|#10\b/.test(message)) break;
+  }
+  return { ok: false, error: lastError || 'Subscription failed' };
 }
 
 // Links the Page/IG account to the app (page-level subscribe).
@@ -141,16 +169,15 @@ async function subscribeAccount(channel, creds) {
   try {
     // Meta requires `subscribed_fields` explicitly, otherwise:
     // "(#100) The parameter subscribed_fields is required."
-    const fields =
-      channel === 'whatsapp' ? 'messages' : 'messages,messaging_postbacks,messaging_referrals';
-    const url =
-      `${graphUrl(host, `${node}/subscribed_apps`)}` +
-      `?subscribed_fields=${encodeURIComponent(fields)}` +
-      `&access_token=${encodeURIComponent(creds.token)}`;
-    const res = await fetch(url, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (data.error) return { ok: false, error: data.error.message };
-    return { ok: true, success: data.success !== false };
+    const result = await trySubscribe(
+      (fields) =>
+        `${graphUrl(host, `${node}/subscribed_apps`)}` +
+        `?subscribed_fields=${encodeURIComponent(fields)}` +
+        `&access_token=${encodeURIComponent(creds.token)}`,
+      fieldSetsFor(channel)
+    );
+    if (!result.ok) return result;
+    return { ok: true, success: result.success, fields: result.fields };
   } catch (err) {
     return { ok: false, error: err.message };
   }

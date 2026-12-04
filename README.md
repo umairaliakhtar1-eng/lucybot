@@ -101,8 +101,11 @@ agents do not see the channel or ad attribution.
 > ad clicks after the webhook is connected.
 >
 > Existing connections: click **Subscribe on Meta** once more so the
-> `messaging_referrals` webhook field is added to the subscription. WhatsApp
-> does not need this (the referral arrives with the normal `messages` webhook).
+> `messaging_referrals` webhook field is added to the subscription. If an
+> Instagram app does not allow that field, the app automatically falls back to
+> `messages` — inbox delivery is never lost because of ad attribution.
+>
+> WhatsApp does not need this (the referral arrives with the normal `messages` webhook).
 
 ### Tokens are secure
 
