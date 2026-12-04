@@ -116,11 +116,15 @@ function buildAttachmentMessage(attachment) {
   return { attachment: { type, payload: { url: attachment.url } } };
 }
 
-// The send endpoint for Messenger and Instagram is exactly the same
-// ("me/messages"). Only the host and token differ.
-async function sendMetaMessage(creds, recipientId, text, attachment) {
+// The send endpoint for Messenger is "me/messages". Instagram must be sent to
+// the IG account id ("{ig-id}/messages"): with a system-user token `me` is the
+// system user, not the Instagram account, and Meta rejects it with
+// "Unsupported post request. Object with ID 'me' ...". Older page-token setups
+// accept `me`, so we retry there if the account node is not supported.
+async function sendMetaMessage(creds, recipientId, text, attachment, options = {}) {
   if (!creds.token) return { ok: false, error: 'No access token configured for this channel' };
   const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
+  const { node = 'me', fallbackNode = null, humanAgent = false } = options;
   const msg = buildAttachmentMessage(attachment);
   if (msg?.__local) return { ok: false, error: 'Media URL must be public. Configure R2/storage for uploads.' };
 
@@ -128,8 +132,19 @@ async function sendMetaMessage(creds, recipientId, text, attachment) {
     recipient: { id: recipientId },
     message: msg || { text },
   };
-  const result = await graphPost(host, 'me/messages', creds.token, payload);
-  if (result.ok || host !== 'facebook') return result;
+  let result = await graphPost(host, `${node}/messages`, creds.token, payload);
+
+  // Wrong node for this token type - try the alternate node once. Nothing was
+  // delivered on this failure, so a retry cannot duplicate a message.
+  if (
+    !result.ok &&
+    fallbackNode &&
+    result.code === 100 &&
+    /unsupported post request|object with id/i.test(result.error || '')
+  ) {
+    result = await graphPost(host, `${fallbackNode}/messages`, creds.token, payload);
+  }
+  if (result.ok || !humanAgent) return result;
 
   // If Meta's 24-hour standard window has ended, a normal reply (#10) is
   // rejected. An agent is replying manually from the dashboard, so we try the
@@ -138,7 +153,7 @@ async function sendMetaMessage(creds, recipientId, text, attachment) {
   const outsideWindow = result.code === 10 && /outside the allowed window/i.test(result.error || '');
   if (!outsideWindow) return result;
 
-  const tagged = await graphPost(host, 'me/messages', creds.token, {
+  const tagged = await graphPost(host, `${node}/messages`, creds.token, {
     ...payload,
     messaging_type: 'MESSAGE_TAG',
     tag: 'HUMAN_AGENT',
@@ -153,7 +168,7 @@ async function sendMetaMessage(creds, recipientId, text, attachment) {
 }
 
 function sendFacebook(creds, psid, text, attachment) {
-  return sendMetaMessage(creds, psid, text, attachment);
+  return sendMetaMessage(creds, psid, text, attachment, { node: 'me', humanAgent: true });
 }
 
 function sendInstagram(creds, igsid, text, attachment) {
@@ -161,16 +176,14 @@ function sendInstagram(creds, igsid, text, attachment) {
     return { ok: false, error: 'Instagram account id (IG account ID) is required to send' };
   }
   if (!creds.token) return { ok: false, error: 'No Instagram access token configured' };
-  const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
-  // With Instagram Login (graph.instagram.com), the account id comes before
-  // the node; on FB-hosted IG, "me" is enough - we try both.
-  if (host === 'instagram') {
-    return graphPost(host, `${creds.accountId}/messages`, creds.token, {
-      recipient: { id: igsid },
-      message: buildAttachmentMessage(attachment) || { text },
-    });
-  }
-  return sendMetaMessage(creds, igsid, text, attachment);
+  // Send through the IG account node. Old page-token connections may only
+  // accept "me", so fall back to it if Meta says the account node is not
+  // supported. HUMAN_AGENT tagging is Messenger-only, so it is disabled here.
+  return sendMetaMessage(creds, igsid, text, attachment, {
+    node: creds.accountId,
+    fallbackNode: 'me',
+    humanAgent: false,
+  });
 }
 
 async function sendWhatsApp(creds, to, text, attachment) {
