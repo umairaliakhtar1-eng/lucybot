@@ -154,10 +154,15 @@ async function seedFromEnv() {
       }
     }
 
-    // Skip if a connection for the same channel+account already exists.
+    // Skip if a connection for the same channel+account+app already exists.
+    // The app id matters: the same Instagram account can be linked to two Meta
+    // apps (e.g. an old Geminif connection and a new Lucyin one), and both need
+    // their own connection so webhook signatures from either app are accepted.
     const existing = db.db
-      .prepare('SELECT id FROM connections WHERE channel = ? AND account_id = ? LIMIT 1')
-      .get(cand.channel, String(accountId));
+      .prepare(
+        'SELECT id FROM connections WHERE channel = ? AND account_id = ? AND COALESCE(app_id, \'\') = ? LIMIT 1'
+      )
+      .get(cand.channel, String(accountId), String(cand.appId || ''));
     if (existing) continue;
 
     const conn = db.createConnection({
