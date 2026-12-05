@@ -12,6 +12,7 @@ const { syncConnection } = require('./services/sync');
 const webhooklog = require('./services/webhooklog');
 const dbSnapshot = require('./services/db-snapshot');
 const ai = require('./services/ai');
+const kbLearn = require('./services/kb-learn');
 const { broadcast } = require('./realtime');
 
 const router = express.Router();
@@ -574,6 +575,125 @@ router.patch('/faq-misses/:id', requireAuth, requireOwner, (req, res) => {
   if (!miss) return res.status(404).json({ error: 'Queue item not found' });
   broadcast('faq-miss', { miss });
   res.json({ miss });
+});
+
+// --------------------------------------------------- learning from old chats
+// Mine Q&A suggestions from past human replies. They stay pending until the
+// owner approves them; nothing is sent to customers from this table.
+router.post('/faq-candidates/scan', requireAuth, requireOwner, (_req, res) => {
+  try {
+    const result = kbLearn.scanOldChats();
+    broadcast('faq-candidates', {});
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Scan failed' });
+  }
+});
+
+router.get('/faq-candidates', requireAuth, requireOwner, (req, res) => {
+  const candidates = db.listFaqCandidates({
+    status: req.query.status || 'pending',
+    limit: req.query.limit,
+  });
+  res.json({ candidates, stats: db.faqCandidateStats(), faqStats: db.faqStats() });
+});
+
+router.patch('/faq-candidates/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid suggestion id' });
+  const candidate = db.getFaqCandidate(id);
+  if (!candidate) return res.status(404).json({ error: 'Suggestion not found' });
+
+  const body = req.body || {};
+  const action = String(body.action || '').toLowerCase();
+  const question = body.question !== undefined ? String(body.question).trim() : candidate.question;
+  const answer = body.answer !== undefined ? String(body.answer).trim() : candidate.answer;
+  const aliases = body.aliases !== undefined ? String(body.aliases).trim() : candidate.aliases;
+
+  if (action === 'reject') {
+    const updated = db.updateFaqCandidate(id, {
+      question,
+      answer,
+      aliases,
+      status: 'rejected',
+      reviewedBy: req.agent.id,
+    });
+    broadcast('faq-candidates', {});
+    return res.json({ candidate: updated });
+  }
+
+  if (action === 'approve') {
+    if (!question || !answer) {
+      return res.status(400).json({ error: 'Question and answer are required' });
+    }
+
+    // If this exact question is already approved, link to it instead of
+    // creating a duplicate FAQ.
+    const existing = db.findFaqByQuestion(question);
+    if (existing) {
+      const updated = db.updateFaqCandidate(id, {
+        question,
+        answer,
+        aliases,
+        status: 'approved',
+        faqId: existing.id,
+        reviewedBy: req.agent.id,
+      });
+      broadcast('faq-candidates', {});
+      return res.json({ candidate: updated, faq: existing, linked: true });
+    }
+
+    let categoryId = null;
+    if (body.category_id !== undefined && body.category_id !== null && body.category_id !== '') {
+      categoryId = Number(body.category_id);
+      if (!Number.isFinite(categoryId) || !db.getFaqCategory(categoryId)) {
+        return res.status(400).json({ error: 'Category not found' });
+      }
+    }
+
+    let faq;
+    try {
+      faq = db.createFaq({
+        question,
+        answer,
+        aliases,
+        categoryId,
+        enabled: body.enabled !== false,
+        createdBy: req.agent.id,
+      });
+    } catch (error) {
+      return res.status(409).json({ error: error.message || 'Could not create FAQ' });
+    }
+
+    const updated = db.updateFaqCandidate(id, {
+      question,
+      answer,
+      aliases,
+      status: 'approved',
+      faqId: faq.id,
+      reviewedBy: req.agent.id,
+    });
+    broadcast('faqs', {});
+    broadcast('faq-candidates', {});
+    return res.json({ candidate: updated, faq });
+  }
+
+  // Plain edit while staying in the pending queue.
+  try {
+    const updated = db.updateFaqCandidate(id, { question, answer, aliases });
+    broadcast('faq-candidates', {});
+    res.json({ candidate: updated });
+  } catch (error) {
+    res.status(409).json({ error: error.message || 'Could not update suggestion' });
+  }
+});
+
+router.delete('/faq-candidates/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid suggestion id' });
+  if (!db.deleteFaqCandidate(id)) return res.status(404).json({ error: 'Suggestion not found' });
+  broadcast('faq-candidates', {});
+  res.json({ ok: true });
 });
 
 // ---------------------------------------------------------- AI settings

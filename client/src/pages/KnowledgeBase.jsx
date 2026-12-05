@@ -3,6 +3,7 @@ import { api, downloadFaqExport } from '../api';
 
 const TABS = [
   { id: 'questions', label: 'Questions & Answers' },
+  { id: 'learn', label: 'Learn from Chats' },
   { id: 'categories', label: 'Categories' },
   { id: 'unanswered', label: 'Human Support Queue' },
   { id: 'settings', label: 'AI Settings' },
@@ -565,6 +566,389 @@ function UnansweredQueue({ misses, status, onStatus, onAddFaq, onResolve, busy }
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function CandidateEditor({ candidate, categories, onClose, onReviewed, notify }) {
+  const [form, setForm] = useState({
+    question: candidate.question || '',
+    answer: candidate.answer || '',
+    aliases: candidate.aliases || '',
+    category_id: '',
+    enabled: true,
+  });
+  const [busy, setBusy] = useState(false);
+
+  const set = (key) => (event) => {
+    const value = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
+    setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  async function submit(action) {
+    setBusy(true);
+    try {
+      const response = await api.reviewFaqCandidate(candidate.id, {
+        action,
+        question: form.question,
+        answer: form.answer,
+        aliases: form.aliases,
+        category_id: form.category_id,
+        enabled: form.enabled,
+      });
+      if (action === 'approve') {
+        notify(
+          response.linked
+            ? 'This question already exists — suggestion linked to the saved FAQ'
+            : 'Approved and added to the AI knowledge base'
+        );
+      } else {
+        notify('Suggestion rejected');
+      }
+      onReviewed();
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Review suggestion from old chats"
+      subtitle="Edit if needed, then approve it to make it a live AI answer."
+      onClose={onClose}
+      wide
+    >
+      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); submit('approve'); }}>
+        {candidate.has_pii && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            This suggestion may contain a phone number, email, ID number or other personal info. Remove it unless it is
+            an official business contact detail.
+          </div>
+        )}
+
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-slate-600">Customer question *</span>
+          <input
+            value={form.question}
+            onChange={set('question')}
+            required
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand"
+          />
+        </label>
+
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-slate-600">Approved answer *</span>
+          <textarea
+            value={form.answer}
+            onChange={set('answer')}
+            required
+            rows={6}
+            className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand"
+          />
+        </label>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-slate-600">Category</span>
+            <select
+              value={form.category_id}
+              onChange={set('category_id')}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand"
+            >
+              <option value="">Uncategorized</option>
+              {categories.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-slate-600">Status</span>
+            <div className="flex h-[38px] items-center gap-3 rounded-lg border border-slate-300 px-3">
+              <Toggle
+                checked={form.enabled}
+                onChange={() => setForm((current) => ({ ...current, enabled: !current.enabled }))}
+                label="Enabled"
+              />
+              <span className="text-sm text-slate-600">{form.enabled ? 'Enabled for AI' : 'Disabled'}</span>
+            </div>
+          </label>
+        </div>
+
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-slate-600">
+            Aliases — other ways customers ask this (optional)
+          </span>
+          <textarea
+            value={form.aliases}
+            onChange={set('aliases')}
+            rows={3}
+            className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand"
+          />
+          <span className="mt-1 block text-[11px] text-slate-400">
+            These came from other customer phrasings in your old chats. Separate them with commas or new lines.
+          </span>
+        </label>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => submit('reject')}
+            className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+          >
+            Reject
+          </button>
+          <button
+            disabled={busy}
+            className="rounded-lg bg-gradient-to-br from-brand to-lemon px-4 py-2 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-50"
+          >
+            {busy ? 'Saving…' : 'Approve & add to KB'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function LearnFromChats({ categories, notify, onApproved }) {
+  const [status, setStatus] = useState('pending');
+  const [candidates, setCandidates] = useState([]);
+  const [stats, setStats] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [editor, setEditor] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const response = await api.faqCandidates({ status });
+      setCandidates(response.candidates || []);
+      setStats(response.stats || null);
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function scan() {
+    setScanning(true);
+    setScanResult(null);
+    try {
+      const result = await api.scanFaqCandidates();
+      setScanResult(result);
+      notify(`Scan complete: ${result.created} new, ${result.updated} updated suggestion(s)`);
+      await load();
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function review(candidate, action) {
+    setBusy(candidate.id);
+    try {
+      const response = await api.reviewFaqCandidate(candidate.id, { action });
+      if (action === 'approve') {
+        notify(response.linked ? 'Question already exists — suggestion linked' : 'Approved and added to the AI knowledge base');
+      } else {
+        notify('Suggestion rejected');
+      }
+      await load();
+      onApproved();
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(candidate) {
+    setBusy(candidate.id);
+    try {
+      await api.deleteFaqCandidate(candidate.id);
+      await load();
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function afterReviewed() {
+    setEditor(null);
+    await load();
+    onApproved();
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="max-w-2xl">
+            <h2 className="text-sm font-semibold text-slate-800">Learn from old chats</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Scans past conversations and pairs each customer question with the human agent reply that followed it.
+              AI replies, internal notes, deleted messages and greetings are ignored. Nothing goes live until you
+              approve it — so an outdated price from an old chat can never become an AI answer by itself.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={scan}
+            disabled={scanning}
+            className="rounded-lg bg-gradient-to-br from-brand to-lemon px-4 py-2 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-60"
+          >
+            {scanning ? 'Scanning chats…' : 'Scan old chats'}
+          </button>
+        </div>
+
+        {scanResult && (
+          <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            Read {scanResult.scannedMessages} messages · {scanResult.scannedPairs} question/reply pairs ·{' '}
+            {scanResult.created} new · {scanResult.updated} updated · {scanResult.skippedExisting} already in KB ·{' '}
+            {scanResult.skippedNoise} ignored
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Badge tone="amber">{stats?.pending || 0} pending</Badge>
+          <Badge tone="green">{stats?.approved || 0} approved</Badge>
+          <Badge tone="red">{stats?.rejected || 0} rejected</Badge>
+          <select
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+            className="ml-auto rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 outline-none focus:border-brand"
+          >
+            <option value="pending">Pending review</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="all">All suggestions</option>
+          </select>
+        </div>
+      </div>
+
+      {loading && <p className="p-4 text-sm text-slate-400">Loading suggestions…</p>}
+
+      {!loading && !candidates.length && (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
+          {status === 'pending' ? (
+            <>
+              No suggestions yet. Click <span className="font-semibold">Scan old chats</span> to read past
+              conversations. If your live database has no old chats yet, this list will stay empty.
+            </>
+          ) : (
+            <>Nothing in this list.</>
+          )}
+        </div>
+      )}
+
+      {candidates.map((candidate) => {
+        const aliases = String(candidate.aliases || '')
+          .split(/[,;\n|]+/)
+          .map((part) => part.trim())
+          .filter(Boolean);
+        return (
+          <div key={candidate.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="min-w-0 flex-1 text-sm font-semibold text-slate-800">{candidate.question}</p>
+              <div className="flex flex-wrap items-center gap-1">
+                <Badge tone="sky">{candidate.sample_count}× seen</Badge>
+                {candidate.channel && <Badge>{candidate.channel}</Badge>}
+                {candidate.has_pii && <Badge tone="red">Personal info — review</Badge>}
+                <Badge tone={candidate.status === 'approved' ? 'green' : candidate.status === 'rejected' ? 'red' : 'amber'}>
+                  {candidate.status}
+                </Badge>
+              </div>
+            </div>
+
+            <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              {candidate.answer}
+            </p>
+
+            {aliases.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {aliases.slice(0, 12).map((alias) => (
+                  <span key={alias} className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                    {alias}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {candidate.status === 'approved' && candidate.faq_question && (
+              <p className="mt-2 text-xs text-emerald-700">Linked to saved FAQ: {candidate.faq_question}</p>
+            )}
+
+            <div className="mt-3 flex flex-wrap gap-2">
+              {candidate.status === 'pending' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy === candidate.id}
+                    onClick={() => review(candidate, 'approve')}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    Approve & add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditor(candidate)}
+                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    Edit & review
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy === candidate.id}
+                    onClick={() => review(candidate, 'reject')}
+                    className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                  >
+                    Reject
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy === candidate.id}
+                  onClick={() => remove(candidate)}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Remove from list
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {editor && (
+        <CandidateEditor
+          candidate={editor}
+          categories={categories}
+          onClose={() => setEditor(null)}
+          onReviewed={afterReviewed}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }
@@ -1214,6 +1598,11 @@ export default function KnowledgeBase() {
                   {stats.unanswered}
                 </span>
               )}
+              {item.id === 'learn' && stats?.suggestions > 0 && (
+                <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] ${tab === item.id ? 'bg-white/20' : 'bg-violet-100 text-violet-700'}`}>
+                  {stats.suggestions}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -1316,6 +1705,10 @@ export default function KnowledgeBase() {
 
           {tab === 'categories' && (
             <CategoryManager categories={categories} onChanged={loadFaqs} notify={notify} />
+          )}
+
+          {tab === 'learn' && (
+            <LearnFromChats categories={categories} notify={notify} onApproved={loadFaqs} />
           )}
 
           {tab === 'unanswered' && (

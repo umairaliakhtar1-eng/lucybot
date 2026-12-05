@@ -259,6 +259,12 @@ AI Receptionist on/off switch.
 
 - **Questions & Answers** — add/edit/delete FAQs, enable/disable each answer,
   search, filter by category, assign categories.
+- **Learn from Chats** — scans old conversations and pairs each customer
+  question with the human agent reply that followed it. Suggestions appear in a
+  review queue; the owner can edit, approve or reject them. Nothing goes live
+  until approved. AI replies, notes, deleted messages, greetings and
+  acknowledgements are ignored, and candidates that may contain personal info
+  are flagged. Re-scanning updates existing suggestions instead of duplicating.
 - **Categories** — organise FAQs (renaming a category keeps its questions).
 - **Human Support Queue** — when the AI has no approved answer it politely says
   a human will help, marks the chat **Pending**, and adds the question here.
@@ -354,6 +360,9 @@ There are three roles — **owner** > **admin** > **agent**:
 | GET | `/api/faqs/export?format=json\|csv` | export FAQs (owner) |
 | POST | `/api/faqs/import` | import FAQs from JSON/CSV (owner) |
 | GET/PATCH | `/api/faq-misses` | human-support queue (owner) |
+| POST | `/api/faq-candidates/scan` | mine Q&A suggestions from old chats (owner) |
+| GET | `/api/faq-candidates?status=` | list old-chat suggestions (owner) |
+| PATCH/DELETE | `/api/faq-candidates/:id` | edit / approve / reject / remove suggestion (owner) |
 | GET/PUT | `/api/ai/settings` | read/update AI settings (owner) |
 | POST | `/api/ai/test` | test the answer engine without sending (owner) |
 | GET | `/api/stream` | SSE realtime |

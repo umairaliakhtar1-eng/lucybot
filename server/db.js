@@ -139,6 +139,29 @@ CREATE TABLE IF NOT EXISTS faq_misses (
 
 CREATE INDEX IF NOT EXISTS idx_faq_misses_status ON faq_misses(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_faq_misses_conv ON faq_misses(conversation_id);
+
+-- Q&A suggestions mined from old human chats. Nothing here is used by the AI
+-- until the owner reviews and approves it. This keeps an outdated price or a
+-- customer's personal detail from silently becoming an approved answer.
+CREATE TABLE IF NOT EXISTS faq_candidates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question TEXT NOT NULL,
+  question_norm TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  answer_norm TEXT NOT NULL,
+  aliases TEXT NOT NULL DEFAULT '',
+  sample_count INTEGER NOT NULL DEFAULT 1,
+  channel TEXT,
+  has_pii INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  faq_id INTEGER REFERENCES faqs(id) ON DELETE SET NULL,
+  reviewed_by INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  reviewed_at INTEGER
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_faq_candidates_key ON faq_candidates(question_norm, answer_norm);
+CREATE INDEX IF NOT EXISTS idx_faq_candidates_status ON faq_candidates(status, created_at DESC);
 `);
 
 // -------------------------------------------------- additive migrations
@@ -1407,12 +1430,14 @@ function faqStats() {
   const enabled = db.prepare('SELECT COUNT(*) AS n FROM faqs WHERE enabled = 1').get().n;
   const categories = db.prepare('SELECT COUNT(*) AS n FROM faq_categories').get().n;
   const openMisses = db.prepare("SELECT COUNT(*) AS n FROM faq_misses WHERE status = 'open'").get().n;
+  const pendingCandidates = db.prepare("SELECT COUNT(*) AS n FROM faq_candidates WHERE status = 'pending'").get().n;
   return {
     total: Number(total) || 0,
     enabled: Number(enabled) || 0,
     disabled: Math.max(0, (Number(total) || 0) - (Number(enabled) || 0)),
     categories: Number(categories) || 0,
     unanswered: Number(openMisses) || 0,
+    suggestions: Number(pendingCandidates) || 0,
   };
 }
 
@@ -1495,6 +1520,198 @@ function resolveFaqMissesForConversation(conversationId, resolvedBy = null) {
     .run(now(), resolvedBy, conversationId);
   if (r.changes) touchSnapshot();
   return r.changes;
+}
+
+// ------------------------------------------------ learning from old chats
+// Suggestions mined from historical human replies live in faq_candidates until
+// the owner approves them. They are never sent to customers directly.
+function normalizeCandidateText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mergeAliasList(existing, incoming) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of `${existing || ''},${incoming || ''}`.split(/[,;\n|]+/)) {
+    const text = raw.trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+  }
+  return out.join(', ');
+}
+
+function mapFaqCandidate(row) {
+  if (!row) return null;
+  return { ...row, has_pii: !!row.has_pii };
+}
+
+function upsertFaqCandidate({ question, answer, aliases = '', channel = null, hasPii = false, sampleCount = 1 } = {}) {
+  const cleanQuestion = String(question || '').trim().slice(0, 4000);
+  const cleanAnswer = String(answer || '').trim().slice(0, 8000);
+  if (!cleanQuestion || !cleanAnswer) return null;
+  const questionNorm = normalizeCandidateText(cleanQuestion);
+  const answerNorm = normalizeCandidateText(cleanAnswer);
+  const increment = Math.max(1, Number(sampleCount) || 1);
+
+  const existing = db
+    .prepare('SELECT * FROM faq_candidates WHERE question_norm = ? AND answer_norm = ?')
+    .get(questionNorm, answerNorm);
+  if (existing) {
+    db.prepare(
+      `UPDATE faq_candidates
+       SET sample_count = sample_count + ?,
+           aliases = ?,
+           has_pii = MAX(has_pii, ?),
+           channel = COALESCE(channel, ?)
+       WHERE id = ?`
+    ).run(
+      increment,
+      mergeAliasList(existing.aliases, aliases),
+      hasPii ? 1 : 0,
+      channel || null,
+      existing.id
+    );
+    touchSnapshot();
+    return { candidate: mapFaqCandidate(db.prepare('SELECT * FROM faq_candidates WHERE id = ?').get(existing.id)), created: false };
+  }
+
+  const r = db
+    .prepare(
+      `INSERT INTO faq_candidates
+         (question, question_norm, answer, answer_norm, aliases, sample_count, channel, has_pii, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+    )
+    .run(
+      cleanQuestion,
+      questionNorm,
+      cleanAnswer,
+      answerNorm,
+      String(aliases || '').trim(),
+      increment,
+      channel || null,
+      hasPii ? 1 : 0,
+      now()
+    );
+  touchSnapshot();
+  return {
+    candidate: mapFaqCandidate(db.prepare('SELECT * FROM faq_candidates WHERE id = ?').get(Number(r.lastInsertRowid))),
+    created: true,
+  };
+}
+
+function listFaqCandidates({ status = 'pending', limit = 200 } = {}) {
+  const conditions = [];
+  const params = [];
+  if (status && status !== 'all') {
+    conditions.push('q.status = ?');
+    params.push(status);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  params.push(Math.min(Math.max(Number(limit) || 200, 1), 1000));
+  return db
+    .prepare(
+      `SELECT q.id, q.question, q.answer, q.aliases, q.sample_count, q.channel,
+              q.has_pii, q.status, q.faq_id, q.created_at, q.reviewed_at, q.reviewed_by,
+              f.question AS faq_question
+       FROM faq_candidates q
+       LEFT JOIN faqs f ON f.id = q.faq_id
+       ${where}
+       ORDER BY q.sample_count DESC, q.created_at DESC, q.id DESC
+       LIMIT ?`
+    )
+    .all(...params)
+    .map(mapFaqCandidate);
+}
+
+function getFaqCandidate(id) {
+  return mapFaqCandidate(
+    db
+      .prepare(
+        `SELECT q.*, f.question AS faq_question
+         FROM faq_candidates q
+         LEFT JOIN faqs f ON f.id = q.faq_id
+         WHERE q.id = ?`
+      )
+      .get(id)
+  );
+}
+
+function updateFaqCandidate(id, { question, answer, aliases, status, faqId, reviewedBy } = {}) {
+  const existing = db.prepare('SELECT * FROM faq_candidates WHERE id = ?').get(id);
+  if (!existing) return null;
+  const nextQuestion = question !== undefined ? String(question).trim().slice(0, 4000) : existing.question;
+  const nextAnswer = answer !== undefined ? String(answer).trim().slice(0, 8000) : existing.answer;
+  const nextAliases = aliases !== undefined ? String(aliases).trim().slice(0, 5000) : existing.aliases;
+  const nextStatus = ['pending', 'approved', 'rejected'].includes(status) ? status : existing.status;
+  const reviewed = nextStatus !== 'pending';
+  db.prepare(
+    `UPDATE faq_candidates
+     SET question = ?, question_norm = ?, answer = ?, answer_norm = ?, aliases = ?,
+         status = ?, faq_id = ?, reviewed_by = ?, reviewed_at = ?
+     WHERE id = ?`
+  ).run(
+    nextQuestion,
+    normalizeCandidateText(nextQuestion),
+    nextAnswer,
+    normalizeCandidateText(nextAnswer),
+    nextAliases,
+    nextStatus,
+    faqId !== undefined ? faqId || null : existing.faq_id,
+    reviewed ? reviewedBy || existing.reviewed_by || null : null,
+    reviewed ? existing.reviewed_at || now() : null,
+    id
+  );
+  touchSnapshot();
+  return getFaqCandidate(id);
+}
+
+function deleteFaqCandidate(id) {
+  const r = db.prepare('DELETE FROM faq_candidates WHERE id = ?').run(id);
+  if (r.changes) touchSnapshot();
+  return r.changes > 0;
+}
+
+function faqCandidateStats() {
+  const row = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
+         SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected
+       FROM faq_candidates`
+    )
+    .get();
+  return {
+    total: Number(row.total) || 0,
+    pending: Number(row.pending) || 0,
+    approved: Number(row.approved) || 0,
+    rejected: Number(row.rejected) || 0,
+  };
+}
+
+// One query for the whole history. The caller pairs inbound questions with the
+// human agent reply that follows them.
+function listMessagesForLearning() {
+  return db
+    .prepare(
+      `SELECT m.id, m.conversation_id, m.direction, m.sender, m.body, m.created_at, c.channel
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.deleted_at IS NULL
+         AND c.deleted_at IS NULL
+         AND m.sender != 'note'
+         AND m.body IS NOT NULL
+         AND m.body <> ''
+       ORDER BY m.conversation_id, m.id`
+    )
+    .all();
 }
 
 // ------------------------------------------------------------ scripts
@@ -1629,6 +1846,13 @@ module.exports = {
   listFaqMisses,
   updateFaqMiss,
   resolveFaqMissesForConversation,
+  upsertFaqCandidate,
+  listFaqCandidates,
+  getFaqCandidate,
+  updateFaqCandidate,
+  deleteFaqCandidate,
+  faqCandidateStats,
+  listMessagesForLearning,
   listScripts,
   getScript,
   createScript,

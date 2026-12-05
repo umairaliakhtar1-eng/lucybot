@@ -135,6 +135,15 @@ export const api = {
     return request(`/faq-misses?${qs.toString()}`);
   },
   updateFaqMiss: (id, payload) => request(`/faq-misses/${id}`, { method: 'PATCH', body: payload }),
+  scanFaqCandidates: () => request('/faq-candidates/scan', { method: 'POST' }),
+  faqCandidates: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.limit) qs.set('limit', params.limit);
+    return request(`/faq-candidates?${qs.toString()}`);
+  },
+  reviewFaqCandidate: (id, payload) => request(`/faq-candidates/${id}`, { method: 'PATCH', body: payload }),
+  deleteFaqCandidate: (id) => request(`/faq-candidates/${id}`, { method: 'DELETE' }),
   aiSettings: () => request('/ai/settings'),
   saveAiSettings: (payload) => request('/ai/settings', { method: 'PUT', body: payload }),
   testAi: (message) => request('/ai/test', { method: 'POST', body: { message } }),
