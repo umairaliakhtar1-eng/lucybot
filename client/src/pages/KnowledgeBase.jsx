@@ -215,7 +215,7 @@ function FaqEditor({ initial, categories, onClose, onSaved, notify }) {
 
         <label className="block">
           <span className="mb-1 block text-xs font-semibold text-slate-600">
-            Other ways customers ask this (optional)
+            Aliases — other ways customers ask this (optional)
           </span>
           <textarea
             value={form.aliases}
