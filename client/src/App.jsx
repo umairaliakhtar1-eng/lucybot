@@ -7,6 +7,7 @@ import Inbox from './pages/Inbox.jsx';
 import MyChats from './pages/MyChats.jsx';
 import Agents from './pages/Agents.jsx';
 import Channels from './pages/Channels.jsx';
+import KnowledgeBase from './pages/KnowledgeBase.jsx';
 import About from './pages/About.jsx';
 
 function Protected({ children }) {
@@ -25,6 +26,17 @@ function StaffOnly({ children }) {
   return children;
 }
 
+// Some settings are owner-only. Admins and agents must not even see them.
+function OwnerOnly({ children }) {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role !== 'owner') {
+    return <Navigate to={user.role === 'agent' ? '/my-chats' : '/inbox'} replace />;
+  }
+  return children;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -36,6 +48,7 @@ export default function App() {
         <Route path="/my-chats" element={<MyChats />} />
         <Route path="/agents" element={<StaffOnly><Agents /></StaffOnly>} />
         <Route path="/channels" element={<StaffOnly><Channels /></StaffOnly>} />
+        <Route path="/knowledge-base" element={<OwnerOnly><KnowledgeBase /></OwnerOnly>} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -249,6 +249,62 @@ WA_OWN_NUMBER=<your_number_without_+55 e.g. 15551234567>
 
 ---
 
+## AI Knowledge Base (automatic replies)
+
+Open the dashboard → **AI Knowledge Base** (owner only). Everything here is
+stored in the real SQLite DB and used live by the AI — no code change or
+redeploy is needed. The page and all of its APIs are hidden from admins and
+agents; only the owner can manage the knowledge base, settings, and the
+AI Receptionist on/off switch.
+
+- **Questions & Answers** — add/edit/delete FAQs, enable/disable each answer,
+  search, filter by category, assign categories.
+- **Categories** — organise FAQs (renaming a category keeps its questions).
+- **Human Support Queue** — when the AI has no approved answer it politely says
+  a human will help, marks the chat **Pending**, and adds the question here.
+  A human reply in the Inbox automatically closes the queue item. Open items can
+  be converted into a new FAQ.
+- **AI Settings** — auto-reply on/off, per-channel toggles (Facebook, Instagram,
+  Telegram, WhatsApp), provider, minimum confidence, fallback/greeting messages,
+  and a **Test** box that runs the real matcher without messaging a customer.
+- **Import / Export** — JSON and CSV. Import is merge-safe (an identical
+  question updates instead of duplicating).
+
+### How answers are kept safe
+
+The AI **retrieves** an approved FAQ and sends its saved answer. The LLM is only a
+router + translator: it may choose an FAQ id and translate that answer faithfully
+into the customer's language, but it is explicitly forbidden from inventing
+policies, prices, payment details, delivery times, task details or promises.
+If no approved FAQ matches, the AI does **not** guess — it hands the chat to a
+human.
+
+### Free AI options
+
+The AI works without paying for anything:
+
+1. **No provider / offline** — built-in multilingual keyword + synonym matcher
+   (including Roman Urdu). Zero cost. This is also the automatic fallback when a
+   provider fails.
+2. **Pollinations** — free, no signup and no API key. Used automatically when no
+   key is configured (`AI_PROVIDER=auto`).
+3. **Groq** or **Google Gemini** — free-tier API keys for better paraphrase
+   understanding and translation.
+
+Provider, key, model and behaviour can be set from the dashboard (the key is
+stored AES-encrypted in the DB) or from `.env`:
+
+```
+AI_PROVIDER=auto          # auto | pollinations | groq | gemini | openrouter | none
+AI_API_KEY=               # empty = free no-key Pollinations
+AI_MODEL=                 # optional override
+AI_AUTO_REPLY=true
+AI_CHANNELS=facebook,instagram,telegram,whatsapp
+AI_CONFIDENCE=0.5
+```
+
+---
+
 ## Roles
 
 There are three roles — **owner** > **admin** > **agent**:
@@ -256,6 +312,7 @@ There are three roles — **owner** > **admin** > **agent**:
 | Task | Owner | Admin | Agent |
 |---|---|---|---|
 | Inbox / assign / notes | ✅ | ✅ | only their assigned chats |
+| AI Knowledge Base / auto-replies | ✅ | ❌ | ❌ |
 | Channels / connections | ✅ | ✅ | ❌ |
 | Create a new agent | ✅ | ✅ | ❌ |
 | **Create a new admin** | ✅ | ❌ | ❌ |
@@ -291,6 +348,14 @@ There are three roles — **owner** > **admin** > **agent**:
 | POST | `/api/auth/agents` | create a new agent (admin/owner); owner to create an admin |
 | PATCH | `/api/auth/agents/:id` | update photo or role (role: owner only) |
 | DELETE | `/api/auth/agents/:id` | delete an agent (admin/owner), delete an admin: owner only |
+| GET | `/api/faqs?q=&category=&enabled=` | list/search FAQs + categories + stats (owner) |
+| POST/PATCH/DELETE | `/api/faqs`, `/api/faqs/:id` | create/update/delete FAQ (owner) |
+| GET/POST/PATCH/DELETE | `/api/faq-categories` | manage FAQ categories (owner) |
+| GET | `/api/faqs/export?format=json\|csv` | export FAQs (owner) |
+| POST | `/api/faqs/import` | import FAQs from JSON/CSV (owner) |
+| GET/PATCH | `/api/faq-misses` | human-support queue (owner) |
+| GET/PUT | `/api/ai/settings` | read/update AI settings (owner) |
+| POST | `/api/ai/test` | test the answer engine without sending (owner) |
 | GET | `/api/stream` | SSE realtime |
 
 ## Database backup

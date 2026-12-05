@@ -11,6 +11,7 @@ const { telegramApi } = require('./services/telegram');
 const { syncConnection } = require('./services/sync');
 const webhooklog = require('./services/webhooklog');
 const dbSnapshot = require('./services/db-snapshot');
+const ai = require('./services/ai');
 const { broadcast } = require('./realtime');
 
 const router = express.Router();
@@ -138,6 +139,468 @@ router.delete('/scripts/:id', requireAuth, requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+// ------------------------------------------------------- AI knowledge base
+// FAQs are stored in SQLite and are used live by the AI service - no code
+// change or redeploy is needed after an admin edits them.
+function faqInput(body, { partial = false } = {}) {
+  const source = body || {};
+  const output = {};
+  if (!partial || source.question !== undefined) {
+    const question = String(source.question || '').trim().slice(0, 2000);
+    if (!question) return { error: 'Question is required' };
+    output.question = question;
+  }
+  if (!partial || source.answer !== undefined) {
+    const answer = String(source.answer || '').trim().slice(0, 20000);
+    if (!answer) return { error: 'Answer is required' };
+    output.answer = answer;
+  }
+  if (!partial || source.aliases !== undefined) {
+    output.aliases = String(source.aliases || '').trim().slice(0, 5000);
+  }
+  if (!partial || source.category_id !== undefined || source.categoryId !== undefined) {
+    const raw = source.category_id !== undefined ? source.category_id : source.categoryId;
+    if (raw === null || raw === '' || raw === 'none' || raw === undefined) {
+      output.categoryId = null;
+    } else {
+      const id = Number(raw);
+      if (!Number.isFinite(id)) return { error: 'Invalid category' };
+      if (!db.getFaqCategory(id)) return { error: 'Category not found' };
+      output.categoryId = id;
+    }
+  }
+  if (!partial || source.enabled !== undefined) {
+    const value = source.enabled;
+    output.enabled = !(value === false || value === 0 || value === '0' || value === 'false');
+  }
+  return { output };
+}
+
+router.get('/faqs', requireAuth, requireOwner, (req, res) => {
+  const faqs = db.listFaqs({
+    q: String(req.query.q || '').slice(0, 200),
+    category: req.query.category || 'all',
+    enabled: req.query.enabled || 'all',
+    limit: req.query.limit,
+  });
+  res.json({
+    faqs,
+    categories: db.listFaqCategories(),
+    stats: db.faqStats(),
+  });
+});
+
+// --------------------------------------------------- FAQ import / export
+function csvEscape(value) {
+  const text = value === null || value === undefined ? '' : String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function faqsToCsv(faqs) {
+  const header = ['question', 'answer', 'category', 'aliases', 'enabled'];
+  const lines = [header.join(',')];
+  for (const faq of faqs) {
+    lines.push(
+      [
+        csvEscape(faq.question),
+        csvEscape(faq.answer),
+        csvEscape(faq.category_name || ''),
+        csvEscape(faq.aliases || ''),
+        faq.enabled ? 'true' : 'false',
+      ].join(',')
+    );
+  }
+  return `${lines.join('\r\n')}\r\n`;
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  const input = String(text || '').replace(/^\uFEFF/, '');
+
+  for (let i = 0; i < input.length; i += 1) {
+    const char = input[i];
+    if (inQuotes) {
+      if (char === '"') {
+        if (input[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += char;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inQuotes = true;
+    } else if (char === ',') {
+      row.push(field);
+      field = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && input[i + 1] === '\n') i += 1;
+      row.push(field);
+      field = '';
+      if (row.some((value) => String(value).trim() !== '')) rows.push(row);
+      row = [];
+    } else {
+      field += char;
+    }
+  }
+  row.push(field);
+  if (row.some((value) => String(value).trim() !== '')) rows.push(row);
+  return rows;
+}
+
+function csvItems(text) {
+  const rows = parseCsv(text);
+  if (!rows.length) return [];
+  const normalizeHeader = (value) =>
+    String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const headers = rows[0].map(normalizeHeader);
+  const looksLikeHeader = headers.some((header) =>
+    ['question', 'q', 'answer', 'a', 'category', 'aliases', 'enabled'].includes(header)
+  );
+
+  const pick = (row, names) => {
+    for (const name of names) {
+      const index = headers.indexOf(name);
+      if (index !== -1) return row[index];
+    }
+    return undefined;
+  };
+
+  const body = looksLikeHeader ? rows.slice(1) : rows;
+  return body
+    .map((row) => {
+      if (!looksLikeHeader) {
+        return { question: row[0], answer: row[1], category: row[2], aliases: row[3], enabled: row[4] };
+      }
+      return {
+        question: pick(row, ['question', 'questions', 'q']),
+        answer: pick(row, ['answer', 'answers', 'a', 'reply']),
+        category: pick(row, ['category', 'category_name', 'categoryname', 'group']),
+        aliases: pick(row, ['aliases', 'keywords', 'variations', 'synonyms', 'alternative_questions']),
+        enabled: pick(row, ['enabled', 'active', 'status']),
+      };
+    })
+    .filter(Boolean);
+}
+
+function jsonItems(text) {
+  const parsed = JSON.parse(text);
+  if (Array.isArray(parsed)) return parsed;
+  if (Array.isArray(parsed.faqs)) return parsed.faqs;
+  if (Array.isArray(parsed.items)) return parsed.items;
+  throw new Error('JSON must be an array of FAQs or an object with a "faqs" array');
+}
+
+function truthy(value) {
+  if (value === undefined || value === null || value === '') return true;
+  return !['false', '0', 'no', 'off', 'disabled', 'inactive'].includes(
+    String(value).trim().toLowerCase()
+  );
+}
+
+function importFaqItems(items, actorId) {
+  let imported = 0;
+  let updated = 0;
+  let skipped = 0;
+  const errors = [];
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index] || {};
+    const question = String(item.question || item.q || '').trim().slice(0, 2000);
+    const answer = String(item.answer || item.a || item.reply || '').trim().slice(0, 20000);
+    if (!question || !answer) {
+      skipped += 1;
+      if (errors.length < 20) errors.push(`Row ${index + 1}: question and answer are required`);
+      continue;
+    }
+
+    try {
+      const hasCategory = item.category !== undefined || item.category_name !== undefined;
+      const hasAliases = item.aliases !== undefined || item.keywords !== undefined;
+      const hasEnabled = item.enabled !== undefined;
+
+      let categoryId = null;
+      const categoryName = String(item.category || item.category_name || '').trim().slice(0, 120);
+      if (categoryName) {
+        let category = db.findFaqCategoryByName(categoryName);
+        if (!category) category = db.createFaqCategory({ name: categoryName });
+        categoryId = category.id;
+      }
+
+      const aliasesValue = Array.isArray(item.aliases)
+        ? item.aliases.join(', ')
+        : String(item.aliases || item.keywords || '').trim();
+      const enabled = truthy(item.enabled);
+
+      const existing = db.findFaqByQuestion(question);
+      if (existing) {
+        // Partial imports (for example a JSON file with only question + answer)
+        // must not silently wipe categories, aliases or the enabled flag.
+        const patch = { answer, updatedBy: actorId };
+        if (hasAliases) patch.aliases = aliasesValue;
+        if (hasCategory) patch.categoryId = categoryId;
+        if (hasEnabled) patch.enabled = enabled;
+        db.updateFaq(existing.id, patch);
+        updated += 1;
+      } else {
+        db.createFaq({
+          question,
+          answer,
+          aliases: aliasesValue,
+          categoryId,
+          enabled,
+          createdBy: actorId,
+        });
+        imported += 1;
+      }
+    } catch (error) {
+      skipped += 1;
+      if (errors.length < 20) errors.push(`Row ${index + 1}: ${error.message}`);
+    }
+  }
+
+  return { imported, updated, skipped, errors };
+}
+
+router.get('/faqs/export', requireAuth, requireOwner, (req, res) => {
+  const format = String(req.query.format || 'json').toLowerCase();
+  const faqs = db.listFaqs({
+    enabled: req.query.include_disabled === '0' ? true : 'all',
+    limit: 2000,
+  });
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+
+  if (format === 'csv') {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="faqs-${stamp}.csv"`);
+    return res.send(faqsToCsv(faqs));
+  }
+
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="faqs-${stamp}.json"`);
+  res.send(
+    JSON.stringify(
+      {
+        version: 1,
+        exported_at: new Date().toISOString(),
+        faqs: faqs.map((faq) => ({
+          question: faq.question,
+          answer: faq.answer,
+          category: faq.category_name || '',
+          aliases: faq.aliases || '',
+          enabled: faq.enabled,
+        })),
+      },
+      null,
+      2
+    )
+  );
+});
+
+router.post('/faqs/import', requireAuth, requireOwner, (req, res) => {
+  const body = req.body || {};
+  const raw = String(body.data || '').trim();
+  if (!raw) return res.status(400).json({ error: 'Import data is required' });
+
+  const format = ['json', 'csv', 'auto'].includes(String(body.format || '').toLowerCase())
+    ? String(body.format || '').toLowerCase()
+    : 'auto';
+
+  let items;
+  try {
+    if (format === 'json') {
+      items = jsonItems(raw);
+    } else if (format === 'csv') {
+      items = csvItems(raw);
+    } else {
+      const first = raw[0];
+      if (first === '[' || first === '{') {
+        items = jsonItems(raw);
+      } else {
+        try {
+          items = jsonItems(raw);
+        } catch {
+          items = csvItems(raw);
+        }
+      }
+    }
+  } catch (error) {
+    return res.status(400).json({ error: `Could not parse import file: ${error.message}` });
+  }
+
+  if (!Array.isArray(items) || !items.length) {
+    return res.status(400).json({ error: 'No FAQ rows found in the import file' });
+  }
+  if (items.length > 5000) {
+    return res.status(400).json({ error: 'Maximum 5000 FAQs per import' });
+  }
+
+  const result = importFaqItems(items, req.agent.id);
+  broadcast('faqs', {});
+  res.json({
+    ok: true,
+    ...result,
+    total: items.length,
+    stats: db.faqStats(),
+  });
+});
+
+router.post('/faqs', requireAuth, requireOwner, (req, res) => {
+  const { output, error } = faqInput(req.body || {});
+  if (error) return res.status(400).json({ error });
+  if (db.findFaqByQuestion(output.question)) {
+    return res.status(409).json({ error: 'A FAQ with this question already exists' });
+  }
+  const faq = db.createFaq({ ...output, createdBy: req.agent.id });
+  broadcast('faqs', {});
+  res.status(201).json({ faq });
+});
+
+router.patch('/faqs/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid FAQ id' });
+  const existing = db.getFaq(id);
+  if (!existing) return res.status(404).json({ error: 'FAQ not found' });
+
+  const { output, error } = faqInput(req.body || {}, { partial: true });
+  if (error) return res.status(400).json({ error });
+
+  if (output.question && output.question !== existing.question) {
+    const duplicate = db.findFaqByQuestion(output.question);
+    if (duplicate && duplicate.id !== id) {
+      return res.status(409).json({ error: 'Another FAQ already uses this question' });
+    }
+  }
+
+  const faq = db.updateFaq(id, { ...output, updatedBy: req.agent.id });
+  broadcast('faqs', {});
+  res.json({ faq });
+});
+
+router.delete('/faqs/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid FAQ id' });
+  if (!db.deleteFaq(id)) return res.status(404).json({ error: 'FAQ not found' });
+  broadcast('faqs', {});
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------- FAQ categories
+router.get('/faq-categories', requireAuth, requireOwner, (_req, res) => {
+  res.json({ categories: db.listFaqCategories() });
+});
+
+router.post('/faq-categories', requireAuth, requireOwner, (req, res) => {
+  const name = String((req.body && req.body.name) || '').trim().slice(0, 120);
+  if (!name) return res.status(400).json({ error: 'Category name is required' });
+  if (db.findFaqCategoryByName(name)) {
+    return res.status(409).json({ error: 'This category already exists' });
+  }
+  const category = db.createFaqCategory({
+    name,
+    description: (req.body && req.body.description) || '',
+  });
+  broadcast('faqs', {});
+  res.status(201).json({ category });
+});
+
+router.patch('/faq-categories/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid category id' });
+  const existing = db.getFaqCategory(id);
+  if (!existing) return res.status(404).json({ error: 'Category not found' });
+
+  const body = req.body || {};
+  if (body.name !== undefined) {
+    const name = String(body.name || '').trim().slice(0, 120);
+    if (!name) return res.status(400).json({ error: 'Category name is required' });
+    const duplicate = db.findFaqCategoryByName(name);
+    if (duplicate && duplicate.id !== id) {
+      return res.status(409).json({ error: 'This category already exists' });
+    }
+  }
+  const patch = {};
+  if (body.name !== undefined) patch.name = String(body.name).trim();
+  if (body.description !== undefined) patch.description = body.description;
+  const category = db.updateFaqCategory(id, patch);
+  broadcast('faqs', {});
+  res.json({ category });
+});
+
+router.delete('/faq-categories/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid category id' });
+  if (!db.deleteFaqCategory(id)) return res.status(404).json({ error: 'Category not found' });
+  broadcast('faqs', {});
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------- human support queue
+router.get('/faq-misses', requireAuth, requireOwner, (req, res) => {
+  res.json({
+    misses: db.listFaqMisses({
+      status: req.query.status || 'open',
+      limit: req.query.limit,
+    }),
+    stats: db.faqStats(),
+  });
+});
+
+router.patch('/faq-misses/:id', requireAuth, requireOwner, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid queue id' });
+  const body = req.body || {};
+  if (body.status !== undefined && !['open', 'resolved', 'ignored'].includes(body.status)) {
+    return res.status(400).json({ error: "status must be 'open', 'resolved' or 'ignored'" });
+  }
+  if (body.faq_id !== undefined && body.faq_id !== null) {
+    const faqId = Number(body.faq_id);
+    if (!Number.isFinite(faqId) || !db.getFaq(faqId)) {
+      return res.status(400).json({ error: 'FAQ not found' });
+    }
+  }
+  const miss = db.updateFaqMiss(id, {
+    status: body.status,
+    faqId: body.faq_id,
+    resolvedBy: req.agent.id,
+  });
+  if (!miss) return res.status(404).json({ error: 'Queue item not found' });
+  broadcast('faq-miss', { miss });
+  res.json({ miss });
+});
+
+// ---------------------------------------------------------- AI settings
+router.get('/ai/settings', requireAuth, requireOwner, (_req, res) => {
+  res.json({ settings: ai.publicSettings(), stats: db.faqStats() });
+});
+
+router.put('/ai/settings', requireAuth, requireOwner, (req, res) => {
+  ai.saveSettings(req.body || {});
+  res.json({ ok: true, settings: ai.publicSettings() });
+});
+
+// Test the real answer engine without sending anything to the customer.
+router.post('/ai/test', requireAuth, requireOwner, async (req, res) => {
+  const message = String((req.body && req.body.message) || '').trim().slice(0, 4000);
+  if (!message) return res.status(400).json({ error: 'Test message is required' });
+  try {
+    const result = await ai.answerQuestion(message);
+    res.json({
+      ...result,
+      fallback_message: ai.getSettings().fallbackMessage,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'AI test failed' });
+  }
+});
+
 // ------------------------------------------------------------ conversations
 router.get('/conversations', requireAuth, (req, res) => {
   // Agents only see chats assigned to them, also while searching. Admins and
@@ -224,6 +687,11 @@ router.post('/conversations/:id/reply', requireAuth, async (req, res) => {
   // Include the agent's name in the realtime broadcast too (so the owner can
   // see "who replied").
   record.agent_name = req.agent.name || null;
+
+  // A real human reply closes any AI "no approved answer" queue item for this
+  // chat. The admin also still sees it in the Knowledge Base queue history.
+  const resolvedMisses = db.resolveFaqMissesForConversation(conversation.id, req.agent.id);
+  if (resolvedMisses) broadcast('faq-miss-resolved', { conversation_id: conversation.id });
 
   const full = db.getConversation(conversation.id);
   broadcast('message', { conversation: full, message: record });
@@ -429,6 +897,10 @@ router.post('/conversations/:id/status', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Invalid status' });
   }
   const updated = db.setConversationStatus(conversation.id, status);
+  if (status === 'resolved') {
+    const resolvedMisses = db.resolveFaqMissesForConversation(conversation.id, req.agent.id);
+    if (resolvedMisses) broadcast('faq-miss-resolved', { conversation_id: conversation.id });
+  }
   broadcast('conversation', { conversation: updated });
   res.json({ conversation: updated });
 });

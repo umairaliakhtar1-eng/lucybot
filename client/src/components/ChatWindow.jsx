@@ -120,7 +120,7 @@ function Previews({ items, onRemove, small = false }) {
 
 function QuoteBar({ quote, mine = false }) {
   if (!quote) return null;
-  const sender = quote.sender === 'agent' ? 'Agent' : quote.sender === 'note' ? 'Note' : quote.sender === 'customer' ? 'Customer' : 'You';
+  const sender = quote.sender === 'agent' ? 'Agent' : quote.sender === 'ai' ? 'AI Assistant' : quote.sender === 'note' ? 'Note' : quote.sender === 'customer' ? 'Customer' : 'You';
   const quoteKind = quote.media_url && !isProfilePicUrl(quote.media_url) ? String(quote.media_type || '').toLowerCase() : '';
   const quoteIsImage = quoteKind === 'image' || quoteKind === 'sticker' || quoteKind === 'photo';
   const label = quote.body || (quoteIsImage ? 'Photo' : quoteKind === 'video' ? 'Video' : quoteKind ? 'File' : '');
@@ -202,7 +202,11 @@ function MessageBubble({ m, onReply, replying, onDelete, canDelete, canEdit, onE
           <div className={`mt-0.5 flex items-center gap-2 px-1 ${mine ? 'justify-end' : 'justify-start'}`}>
             {m.localStatus === 'failed' && mine && <button type="button" onClick={onRetry} className="text-[11px] text-red-500 hover:underline">Retry</button>}
             {!m.deleted_at && <button type="button" onClick={onReply} className="text-[11px] text-slate-400 opacity-0 transition hover:text-brand group-hover:opacity-100">Reply</button>}
-            {showAgent && mine && m.agent_id ? <span className="text-[10px] text-slate-400">{m.agent_name || `Agent #${m.agent_id}`}</span> : null}
+            {mine && m.sender === 'ai' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700">
+                ✨ AI Assistant
+              </span>
+            ) : showAgent && mine && m.agent_id ? <span className="text-[10px] text-slate-400">{m.agent_name || `Agent #${m.agent_id}`}</span> : null}
           </div>
         </div>
       </div>

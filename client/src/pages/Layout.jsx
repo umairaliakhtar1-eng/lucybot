@@ -143,6 +143,11 @@ export default function Layout() {
                     <MenuLink to="/inbox" badge={unread} onPick={() => setMenuOpen(false)}>
                       Inbox
                     </MenuLink>
+                    {user.role === 'owner' ? (
+                      <MenuLink to="/knowledge-base" onPick={() => setMenuOpen(false)}>
+                        AI Knowledge Base
+                      </MenuLink>
+                    ) : null}
                     <MenuLink to="/channels" onPick={() => setMenuOpen(false)}>
                       Channels
                     </MenuLink>

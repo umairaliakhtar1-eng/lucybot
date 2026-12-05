@@ -92,6 +92,53 @@ CREATE TABLE IF NOT EXISTS app_meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+-- AI Knowledge Base. FAQs are the ONLY source of approved business answers
+-- for the AI receptionist. Everything is stored in SQLite so admin edits are
+-- live immediately - no redeploy or code change is needed.
+CREATE TABLE IF NOT EXISTS faq_categories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS faqs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category_id INTEGER REFERENCES faq_categories(id) ON DELETE SET NULL,
+  question TEXT NOT NULL,
+  question_norm TEXT NOT NULL DEFAULT '',
+  answer TEXT NOT NULL,
+  aliases TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+  updated_by INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE INDEX IF NOT EXISTS idx_faqs_category ON faqs(category_id);
+CREATE INDEX IF NOT EXISTS idx_faqs_enabled ON faqs(enabled);
+CREATE INDEX IF NOT EXISTS idx_faqs_updated ON faqs(updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_faqs_question_norm ON faqs(question_norm);
+
+-- Questions the AI could not match to an approved FAQ. These are also moved
+-- to the human support queue (conversation status = pending).
+CREATE TABLE IF NOT EXISTS faq_misses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
+  channel TEXT,
+  question TEXT NOT NULL,
+  customer_name TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  faq_id INTEGER REFERENCES faqs(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  resolved_at INTEGER,
+  resolved_by INTEGER REFERENCES agents(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_faq_misses_status ON faq_misses(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_faq_misses_conv ON faq_misses(conversation_id);
 `);
 
 // -------------------------------------------------- additive migrations
@@ -210,6 +257,18 @@ for (const [column, type] of Object.entries(adColumns)) {
   if (!convCols.includes(column)) {
     db.exec(`ALTER TABLE conversations ADD COLUMN ${column} ${type}`);
   }
+}
+
+// Existing FAQ rows (if the table was created before question_norm) get the
+// normalized key filled in once so duplicate detection keeps working.
+const faqCols = db.prepare('PRAGMA table_info(faqs)').all().map((c) => c.name);
+if (faqCols.length && !faqCols.includes('question_norm')) {
+  db.exec(`ALTER TABLE faqs ADD COLUMN question_norm TEXT NOT NULL DEFAULT ''`);
+}
+if (faqCols.length) {
+  const missing = db.prepare("SELECT id, question FROM faqs WHERE question_norm IS NULL OR question_norm = ''").all();
+  const fill = db.prepare('UPDATE faqs SET question_norm = ? WHERE id = ?');
+  for (const row of missing) fill.run(normalizeFaqQuestion(row.question), row.id);
 }
 
 // The original schema had UNIQUE(channel, external_id), which meant one person
@@ -1142,6 +1201,302 @@ function setPinnedMessage(conversationId, messageId) {
   return getConversation(conversationId);
 }
 
+// ------------------------------------------------------- AI knowledge base
+// Every read/write below hits the real SQLite table. FAQ updates call
+// touchSnapshot() as well, so the R2 snapshot used on Render also carries the
+// latest knowledge base after a deploy.
+function normalizeFaqQuestion(value) {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const FAQ_SELECT = `
+  SELECT f.id, f.category_id, f.question, f.question_norm, f.answer, f.aliases,
+         f.enabled, f.created_by, f.updated_by, f.created_at, f.updated_at,
+         c.name AS category_name
+  FROM faqs f
+  LEFT JOIN faq_categories c ON c.id = f.category_id`;
+
+function mapFaq(row) {
+  if (!row) return null;
+  return { ...row, enabled: !!row.enabled };
+}
+
+function listFaqs({ q = '', category = 'all', enabled = 'all', limit = 500 } = {}) {
+  const conditions = [];
+  const params = [];
+  const term = String(q || '').trim();
+  if (term) {
+    const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+    conditions.push(`(
+      f.question LIKE ? ESCAPE '\\'
+      OR f.answer LIKE ? ESCAPE '\\'
+      OR f.aliases LIKE ? ESCAPE '\\'
+      OR c.name LIKE ? ESCAPE '\\'
+    )`);
+    params.push(pattern, pattern, pattern, pattern);
+  }
+  if (category && category !== 'all') {
+    if (category === 'none' || category === 'uncategorized') {
+      conditions.push('f.category_id IS NULL');
+    } else {
+      const categoryId = Number(category);
+      if (Number.isFinite(categoryId)) {
+        conditions.push('f.category_id = ?');
+        params.push(categoryId);
+      }
+    }
+  }
+  if (enabled === true || enabled === 'true' || enabled === '1') {
+    conditions.push('f.enabled = 1');
+  } else if (enabled === false || enabled === 'false' || enabled === '0') {
+    conditions.push('f.enabled = 0');
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  params.push(Math.min(Math.max(Number(limit) || 500, 1), 2000));
+  return db
+    .prepare(`${FAQ_SELECT} ${where} ORDER BY f.enabled DESC, f.updated_at DESC, f.id DESC LIMIT ?`)
+    .all(...params)
+    .map(mapFaq);
+}
+
+function getFaq(id) {
+  return mapFaq(db.prepare(`${FAQ_SELECT} WHERE f.id = ?`).get(id));
+}
+
+function findFaqByQuestion(question) {
+  return mapFaq(
+    db.prepare(`${FAQ_SELECT} WHERE f.question_norm = ?`).get(normalizeFaqQuestion(question))
+  );
+}
+
+function createFaq({
+  categoryId = null,
+  question,
+  answer,
+  aliases = '',
+  enabled = true,
+  createdBy = null,
+} = {}) {
+  const t = now();
+  const cleanQuestion = String(question || '').trim();
+  const cleanAnswer = String(answer || '').trim();
+  const r = db
+    .prepare(
+      `INSERT INTO faqs (category_id, question, question_norm, answer, aliases, enabled, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      categoryId || null,
+      cleanQuestion,
+      normalizeFaqQuestion(cleanQuestion),
+      cleanAnswer,
+      String(aliases || '').trim(),
+      enabled ? 1 : 0,
+      createdBy || null,
+      createdBy || null,
+      t,
+      t
+    );
+  touchSnapshot();
+  return getFaq(Number(r.lastInsertRowid));
+}
+
+function updateFaq(id, patch = {}) {
+  const existing = getFaq(id);
+  if (!existing) return null;
+  const t = now();
+  const fields = [];
+  const params = [];
+  const put = (column, value) => {
+    fields.push(`${column} = ?`);
+    params.push(value);
+  };
+
+  if (patch.question !== undefined) {
+    const question = String(patch.question || '').trim();
+    put('question', question);
+    put('question_norm', normalizeFaqQuestion(question));
+  }
+  if (patch.answer !== undefined) put('answer', String(patch.answer || '').trim());
+  if (patch.aliases !== undefined) put('aliases', String(patch.aliases || '').trim());
+  if (patch.categoryId !== undefined) put('category_id', patch.categoryId || null);
+  if (patch.enabled !== undefined) put('enabled', patch.enabled ? 1 : 0);
+  if (patch.updatedBy !== undefined) put('updated_by', patch.updatedBy || null);
+
+  if (!fields.length) return existing;
+  fields.push('updated_at = ?');
+  params.push(t, id);
+  db.prepare(`UPDATE faqs SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+  touchSnapshot();
+  return getFaq(id);
+}
+
+function deleteFaq(id) {
+  const r = db.prepare('DELETE FROM faqs WHERE id = ?').run(id);
+  if (r.changes) touchSnapshot();
+  return r.changes > 0;
+}
+
+function listFaqCategories() {
+  return db
+    .prepare(
+      `SELECT c.id, c.name, c.description, c.created_at,
+              (SELECT COUNT(*) FROM faqs f WHERE f.category_id = c.id) AS faq_count
+       FROM faq_categories c
+       ORDER BY c.name COLLATE NOCASE`
+    )
+    .all();
+}
+
+function getFaqCategory(id) {
+  return db.prepare('SELECT id, name, description, created_at FROM faq_categories WHERE id = ?').get(id) || null;
+}
+
+function findFaqCategoryByName(name) {
+  const normalized = normalizeFaqQuestion(name);
+  return (
+    db.prepare('SELECT id, name, description, created_at FROM faq_categories').all()
+      .find((category) => normalizeFaqQuestion(category.name) === normalized) || null
+  );
+}
+
+function createFaqCategory({ name, description = '' } = {}) {
+  const cleanName = String(name || '').trim();
+  const r = db
+    .prepare('INSERT INTO faq_categories (name, description, created_at) VALUES (?, ?, ?)')
+    .run(cleanName, String(description || '').trim() || null, now());
+  touchSnapshot();
+  return getFaqCategory(Number(r.lastInsertRowid));
+}
+
+function updateFaqCategory(id, patch = {}) {
+  const existing = getFaqCategory(id);
+  if (!existing) return null;
+  const fields = [];
+  const params = [];
+  if (patch.name !== undefined) {
+    fields.push('name = ?');
+    params.push(String(patch.name || '').trim());
+  }
+  if (patch.description !== undefined) {
+    fields.push('description = ?');
+    params.push(String(patch.description || '').trim() || null);
+  }
+  if (!fields.length) return existing;
+  params.push(id);
+  db.prepare(`UPDATE faq_categories SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+  touchSnapshot();
+  return getFaqCategory(id);
+}
+
+function deleteFaqCategory(id) {
+  db.prepare('UPDATE faqs SET category_id = NULL WHERE category_id = ?').run(id);
+  const r = db.prepare('DELETE FROM faq_categories WHERE id = ?').run(id);
+  if (r.changes) touchSnapshot();
+  return r.changes > 0;
+}
+
+function faqStats() {
+  const total = db.prepare('SELECT COUNT(*) AS n FROM faqs').get().n;
+  const enabled = db.prepare('SELECT COUNT(*) AS n FROM faqs WHERE enabled = 1').get().n;
+  const categories = db.prepare('SELECT COUNT(*) AS n FROM faq_categories').get().n;
+  const openMisses = db.prepare("SELECT COUNT(*) AS n FROM faq_misses WHERE status = 'open'").get().n;
+  return {
+    total: Number(total) || 0,
+    enabled: Number(enabled) || 0,
+    disabled: Math.max(0, (Number(total) || 0) - (Number(enabled) || 0)),
+    categories: Number(categories) || 0,
+    unanswered: Number(openMisses) || 0,
+  };
+}
+
+// A frequent spelling variation of the same unanswered question should not
+// create dozens of queue rows for one conversation.
+function addFaqMiss({ conversationId = null, channel = null, question, customerName = null } = {}) {
+  const clean = String(question || '').trim().slice(0, 4000);
+  if (!clean) return null;
+  const recent = db
+    .prepare(
+      `SELECT id FROM faq_misses
+       WHERE conversation_id IS ? AND status = 'open' AND LOWER(question) = LOWER(?) AND created_at > ?
+       ORDER BY id DESC LIMIT 1`
+    )
+    .get(conversationId || null, clean, now() - 900);
+  if (recent) return db.prepare('SELECT * FROM faq_misses WHERE id = ?').get(recent.id);
+
+  const r = db
+    .prepare(
+      `INSERT INTO faq_misses (conversation_id, channel, question, customer_name, status, created_at)
+       VALUES (?, ?, ?, ?, 'open', ?)`
+    )
+    .run(conversationId || null, channel || null, clean, customerName || null, now());
+  touchSnapshot();
+  return db.prepare('SELECT * FROM faq_misses WHERE id = ?').get(Number(r.lastInsertRowid));
+}
+
+function listFaqMisses({ status = 'open', limit = 200 } = {}) {
+  const conditions = [];
+  const params = [];
+  if (status && status !== 'all') {
+    conditions.push('m.status = ?');
+    params.push(status);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  params.push(Math.min(Math.max(Number(limit) || 200, 1), 1000));
+  return db
+    .prepare(
+      `SELECT m.id, m.conversation_id, m.channel, m.question, m.customer_name, m.status,
+              m.faq_id, m.created_at, m.resolved_at, m.resolved_by,
+              c.contact_name AS conversation_contact_name, c.channel AS conversation_channel,
+              c.status AS conversation_status, c.last_message_at,
+              f.question AS faq_question
+       FROM faq_misses m
+       LEFT JOIN conversations c ON c.id = m.conversation_id
+       LEFT JOIN faqs f ON f.id = m.faq_id
+       ${where}
+       ORDER BY m.created_at DESC, m.id DESC
+       LIMIT ?`
+    )
+    .all(...params);
+}
+
+function updateFaqMiss(id, { status, faqId = undefined, resolvedBy = null } = {}) {
+  const existing = db.prepare('SELECT * FROM faq_misses WHERE id = ?').get(id);
+  if (!existing) return null;
+  const nextStatus = ['open', 'resolved', 'ignored'].includes(status) ? status : existing.status;
+  const finished = nextStatus === 'resolved' || nextStatus === 'ignored';
+  db.prepare(
+    `UPDATE faq_misses
+     SET status = ?, faq_id = ?, resolved_at = ?, resolved_by = ?
+     WHERE id = ?`
+  ).run(
+    nextStatus,
+    faqId !== undefined ? faqId || null : existing.faq_id,
+    finished ? existing.resolved_at || now() : null,
+    finished ? resolvedBy || existing.resolved_by || null : null,
+    id
+  );
+  touchSnapshot();
+  return db.prepare('SELECT * FROM faq_misses WHERE id = ?').get(id);
+}
+
+function resolveFaqMissesForConversation(conversationId, resolvedBy = null) {
+  const r = db
+    .prepare(
+      `UPDATE faq_misses SET status = 'resolved', resolved_at = ?, resolved_by = ?
+       WHERE conversation_id = ? AND status = 'open'`
+    )
+    .run(now(), resolvedBy, conversationId);
+  if (r.changes) touchSnapshot();
+  return r.changes;
+}
+
 // ------------------------------------------------------------ scripts
 function listScripts() {
   return db.prepare('SELECT id, title, body, created_by, created_at, updated_at FROM scripts ORDER BY updated_at DESC, id DESC').all();
@@ -1256,6 +1611,24 @@ module.exports = {
   setConversationTimestamps,
   setConversationBlocked,
   setPinnedMessage,
+  normalizeFaqQuestion,
+  listFaqs,
+  getFaq,
+  findFaqByQuestion,
+  createFaq,
+  updateFaq,
+  deleteFaq,
+  listFaqCategories,
+  getFaqCategory,
+  findFaqCategoryByName,
+  createFaqCategory,
+  updateFaqCategory,
+  deleteFaqCategory,
+  faqStats,
+  addFaqMiss,
+  listFaqMisses,
+  updateFaqMiss,
+  resolveFaqMissesForConversation,
   listScripts,
   getScript,
   createScript,

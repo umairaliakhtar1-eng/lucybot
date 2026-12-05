@@ -6,6 +6,7 @@ const { resolveContact } = require('./services/userinfo');
 const { saveUpload } = require('./services/uploads');
 const { telegramApi, secretForToken, fileUrl } = require('./services/telegram');
 const webhooklog = require('./services/webhooklog');
+const { scheduleAutoReply } = require('./services/ai');
 const { broadcast } = require('./realtime');
 
 const router = express.Router();
@@ -190,6 +191,9 @@ async function ingestMessaging(object, event, accountId) {
       const full = db.getConversation(conversation.id);
       broadcast('message', { conversation: full, message: record });
       console.log(`[webhook] ${channel} <- from ${info.name}: [${attach.type || 'media'}] ${record.media_url || ''}`);
+      if (record.body) {
+        scheduleAutoReply({ conversationId: conversation.id, messageId: record.id, body: record.body });
+      }
     });
     return;
   }
@@ -224,6 +228,7 @@ async function ingestMessaging(object, event, accountId) {
   const full = db.getConversation(conversation.id);
   broadcast('message', { conversation: full, message: record });
   console.log(`[webhook] ${channel} <- from ${info.name}: ${body}`);
+  scheduleAutoReply({ conversationId: conversation.id, messageId: record.id, body });
 }
 
 function ingestWhatsApp(entry) {
@@ -286,6 +291,9 @@ function ingestWhatsApp(entry) {
       const full = db.getConversation(conversation.id);
       broadcast('message', { conversation: full, message: record });
       console.log(`[webhook] whatsapp <- from ${name} (${from}): ${body}`);
+      if (msg.type === 'text') {
+        scheduleAutoReply({ conversationId: conversation.id, messageId: record.id, body });
+      }
     }
   }
 }
@@ -481,6 +489,9 @@ async function ingestTelegram(connection, update) {
     const full = db.getConversation(conversation.id);
     broadcast('message', { conversation: full, message: record });
     console.log(`[webhook] telegram <- from ${contactName}: ${body}`);
+    if (msg.caption) {
+      scheduleAutoReply({ conversationId: conversation.id, messageId: record.id, body });
+    }
     return;
   }
 
@@ -498,6 +509,7 @@ async function ingestTelegram(connection, update) {
   const full = db.getConversation(conversation.id);
   broadcast('message', { conversation: full, message: record });
   console.log(`[webhook] telegram <- from ${contactName}: ${body}`);
+  scheduleAutoReply({ conversationId: conversation.id, messageId: record.id, body });
 }
 
 // The Telegram webhook URL contains a SHA-256 hash of the bot token. A DB

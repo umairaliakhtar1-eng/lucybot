@@ -113,4 +113,53 @@ export const api = {
   createScript: (payload) => request('/scripts', { method: 'POST', body: payload }),
   updateScript: (id, payload) => request(`/scripts/${id}`, { method: 'PATCH', body: payload }),
   deleteScript: (id) => request(`/scripts/${id}`, { method: 'DELETE' }),
+
+  faqs: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q && String(params.q).trim()) qs.set('q', String(params.q).trim());
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.enabled && params.enabled !== 'all') qs.set('enabled', params.enabled);
+    return request(`/faqs?${qs.toString()}`);
+  },
+  createFaq: (payload) => request('/faqs', { method: 'POST', body: payload }),
+  updateFaq: (id, payload) => request(`/faqs/${id}`, { method: 'PATCH', body: payload }),
+  deleteFaq: (id) => request(`/faqs/${id}`, { method: 'DELETE' }),
+  importFaqs: (payload) => request('/faqs/import', { method: 'POST', body: payload }),
+  faqCategories: () => request('/faq-categories'),
+  createFaqCategory: (payload) => request('/faq-categories', { method: 'POST', body: payload }),
+  updateFaqCategory: (id, payload) => request(`/faq-categories/${id}`, { method: 'PATCH', body: payload }),
+  deleteFaqCategory: (id) => request(`/faq-categories/${id}`, { method: 'DELETE' }),
+  faqMisses: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    return request(`/faq-misses?${qs.toString()}`);
+  },
+  updateFaqMiss: (id, payload) => request(`/faq-misses/${id}`, { method: 'PATCH', body: payload }),
+  aiSettings: () => request('/ai/settings'),
+  saveAiSettings: (payload) => request('/ai/settings', { method: 'PUT', body: payload }),
+  testAi: (message) => request('/ai/test', { method: 'POST', body: { message } }),
 };
+
+// Download an authenticated FAQ export as a file (JSON or CSV).
+export async function downloadFaqExport(format = 'json') {
+  const token = getToken();
+  const res = await fetch(`/api/faqs/export?format=${encodeURIComponent(format)}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Export failed with ${res.status}`);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match ? match[1] : `faqs.${format}`;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
