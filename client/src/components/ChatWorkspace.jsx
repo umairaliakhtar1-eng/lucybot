@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext.jsx';
 import { adLabel, adTooltip, channelOf, formatTime, CHANNELS } from '../channels';
@@ -64,8 +64,6 @@ const TABS = [
 export default function ChatWorkspace({ agentView = false }) {
   const { user } = useAuth();
   const isStaff = user && (user.role === 'admin' || user.role === 'owner');
-  // Traffic source (channel + ad attribution) is owner-only. Admins/agents
-  // must not see which Facebook/Instagram/Telegram channel a chat came from.
   const isOwner = user?.role === 'owner';
   const [activeTab, setActiveTab] = useState('all');
   const [channelFilter, setChannelFilter] = useState(() => {
@@ -150,9 +148,9 @@ export default function ChatWorkspace({ agentView = false }) {
         return false;
       }
     }
-    // Channel filter (owner only): lock the inbox to one channel when selected.
+    // Channel filter: lock the inbox to one channel when selected.
     const ch = channelFilterRef.current;
-    if (isOwner && ch !== 'all' && conversation.channel !== ch) return false;
+    if (ch !== 'all' && conversation.channel !== ch) return false;
     return true;
   }
 
@@ -204,7 +202,7 @@ export default function ChatWorkspace({ agentView = false }) {
         setMessages(list);
         setActive(conversation);
         // When a chat is opened, default the inbox to that chat's channel.
-        if (isOwner && conversation?.channel) {
+        if (conversation?.channel) {
           setChannelFilter((prev) => {
             if (prev === conversation.channel) return prev;
             try { localStorage.setItem('inbox-channel-filter', conversation.channel); } catch {}
@@ -725,27 +723,27 @@ export default function ChatWorkspace({ agentView = false }) {
             <p className="text-xs text-slate-500">
               {q
                 ? searchPending
-                  ? 'Searching…'
+                  ? 'Searchingâ€¦'
                   : `${visible.length} result${visible.length === 1 ? '' : 's'}`
                 : `${sorted.length} chats`}
             </p>
           </div>
           <div className="flex items-center gap-1">
-            <button onClick={() => refresh()} disabled={refreshing} title="Refresh" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 disabled:opacity-50">{refreshing ? '…' : '↻'}</button>
-            {activeId && <button onClick={() => setMobileInbox(false)} title="Close inbox" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 md:hidden">✕</button>}
+            <button onClick={() => refresh()} disabled={refreshing} title="Refresh" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 disabled:opacity-50">{refreshing ? 'â€¦' : 'â†»'}</button>
+            {activeId && <button onClick={() => setMobileInbox(false)} title="Close inbox" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 md:hidden">âœ•</button>}
           </div>
         </div>
         {error && <p className="bg-brand-soft p-2 text-xs text-brand">{error}</p>}
         <div className="border-b border-slate-200 px-3 py-2">
           <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">⌕</span>
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">âŒ•</span>
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search chats or messages"
               className="w-full rounded-xl bg-slate-100 py-2 pl-9 pr-8 text-sm text-slate-800 outline-none ring-1 ring-transparent focus:bg-white focus:ring-sky-300"
             />
-            {search && <button type="button" onClick={() => setSearch('')} title="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700">✕</button>}
+            {search && <button type="button" onClick={() => setSearch('')} title="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700">âœ•</button>}
           </div>
         </div>
         <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 px-2 py-1.5">
@@ -763,45 +761,43 @@ export default function ChatWorkspace({ agentView = false }) {
               {t.label}
             </button>
           ))}
-          {isOwner && (
-            <>
-              <span className="mx-1 h-4 w-px shrink-0 bg-slate-300" />
+          <>
+            <span className="mx-1 h-4 w-px shrink-0 bg-slate-300" />
+            <button
+              type="button"
+              onClick={() => {
+                setChannelFilter('all');
+                try { localStorage.setItem('inbox-channel-filter', 'all'); } catch {}
+              }}
+              className={`whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                channelFilter === 'all'
+                  ? 'bg-slate-800 text-white shadow-sm'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+              }`}
+            >
+              All channels
+            </button>
+            {Object.entries(CHANNELS).map(([key, ch]) => (
               <button
+                key={key}
                 type="button"
                 onClick={() => {
-                  setChannelFilter('all');
-                  try { localStorage.setItem('inbox-channel-filter', 'all'); } catch {}
+                  setChannelFilter(key);
+                  try { localStorage.setItem('inbox-channel-filter', key); } catch {}
                 }}
-                className={`whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                  channelFilter === 'all'
-                    ? 'bg-slate-800 text-white shadow-sm'
+                title={`Show only ${ch.label} chats`}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                  channelFilter === key
+                    ? 'text-white shadow-sm'
                     : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
                 }`}
+                style={channelFilter === key ? { background: ch.color } : undefined}
               >
-                All channels
+                <span className="h-2 w-2 rounded-full" style={{ background: channelFilter === key ? '#fff' : ch.color }} />
+                {ch.short || ch.label}
               </button>
-              {Object.entries(CHANNELS).map(([key, ch]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setChannelFilter(key);
-                    try { localStorage.setItem('inbox-channel-filter', key); } catch {}
-                  }}
-                  title={`Show only ${ch.label} chats`}
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                    channelFilter === key
-                      ? 'text-white shadow-sm'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                  }`}
-                  style={channelFilter === key ? { background: ch.color } : undefined}
-                >
-                  <span className="h-2 w-2 rounded-full" style={{ background: channelFilter === key ? '#fff' : ch.color }} />
-                  {ch.short || ch.label}
-                </button>
-              ))}
-            </>
-          )}
+            ))}
+          </>
           {/* Agent tabs (admin/owner only): click = that agent's chats,
               clicking the active chip again = the filter is removed.
               Each name shows the count of chats assigned to that agent. */}
@@ -834,7 +830,7 @@ export default function ChatWorkspace({ agentView = false }) {
                       : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
                   }`}
                 >
-                  👤 {a.name} ({a.count})
+                  ðŸ‘¤ {a.name} ({a.count})
                 </button>
               ))}
             </>
@@ -861,7 +857,7 @@ export default function ChatWorkspace({ agentView = false }) {
                   <div className="min-w-0 flex-1 border-b border-slate-100 py-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5 truncate text-[15px] font-medium text-slate-800">
-                        {c.pinned_at ? <span title="Pinned chat" className="text-[11px] text-amber-500">📌</span> : null}
+                        {c.pinned_at ? <span title="Pinned chat" className="text-[11px] text-amber-500">ðŸ“Œ</span> : null}
                         <span className="truncate">{c.contact_name}</span>
                       </span>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -873,11 +869,11 @@ export default function ChatWorkspace({ agentView = false }) {
                       <span className={`truncate text-sm ${q && c.match_snippet ? 'text-amber-700' : 'text-slate-500'}`} title={q && c.match_snippet ? c.match_snippet : undefined}>
                         {q && c.match_snippet ? (
                           <>
-                            <span aria-hidden="true" className="mr-1">🔍</span>
+                            <span aria-hidden="true" className="mr-1">ðŸ”</span>
                             {highlightMatch(c.match_snippet, search)}
                           </>
                         ) : c.deleted_at && user?.role === 'owner' ? (
-                          `Deleted by ${c.deleted_by_name || 'staff'} · ${c.last_message || ''}`
+                          `Deleted by ${c.deleted_by_name || 'staff'} Â· ${c.last_message || ''}`
                         ) : (
                           c.last_message || (c.status === 'resolved' ? 'Resolved' : 'No messages yet')
                         )}
@@ -893,37 +889,30 @@ export default function ChatWorkspace({ agentView = false }) {
                         )}
                       </div>
                     </div>
-                    {(!agentView || isOwner) && (
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
-                        {isOwner && (
-                          <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: ch.color }} />{ch.short || ch.label}</span>
-                        )}
-                        {isOwner && adLabel(c) ? (
-                          <span
-                            className="inline-flex max-w-[9rem] items-center gap-1 truncate rounded bg-violet-100 px-1.5 py-0.5 font-semibold text-violet-700"
-                            title={adTooltip(c)}
-                          >
-                            <span aria-hidden="true">📣</span>
-                            <span className="truncate">{adLabel(c)}</span>
-                          </span>
-                        ) : null}
-                        {isOwner && c.channel === 'telegram' && (
-                          <span className="truncate">{c.telegram_username ? `@${c.telegram_username}` : (c.telegram_user_id || c.external_id)}</span>
-                        )}
-                        {!agentView && isStaff && <span className="truncate">{c.assigned_agent_name || 'Unassigned'}</span>}
-                      </div>
-                    )}
+                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: ch.color }} />{ch.short || ch.label}</span>
+                      {isOwner && adLabel(c) ? (
+                        <span
+                          className="inline-flex max-w-[9rem] items-center gap-1 truncate rounded bg-violet-100 px-1.5 py-0.5 font-semibold text-violet-700"
+                          title={adTooltip(c)}
+                        >
+                          <span aria-hidden="true">📣</span>
+                          <span className="truncate">{adLabel(c)}</span>
+                        </span>
+                      ) : null}
+                      {c.channel === 'telegram' && (
+                        <span className="truncate">{c.telegram_username ? `@${c.telegram_username}` : (c.telegram_user_id || c.external_id)}</span>
+                      )}
+                      {!agentView && isStaff && <span className="truncate">{c.assigned_agent_name || 'Unassigned'}</span>}
+                    </div>
                   </div>
                 </div>
               </button>
             );
           })}
-          {!loading && !visible.length && (
             <p className="p-4 text-sm text-slate-400">
               {q
-                ? searchPending
-                  ? 'Searching…'
-                  : `No chats found for "${search}".`
+                ? (searchPending ? 'Searching...' : `No chats found for "${search}".`)
                 : 'No conversations yet.'}
             </p>
           )}
