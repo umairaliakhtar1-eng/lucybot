@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext.jsx';
 import { adLabel, adTooltip, channelOf, formatTime, CHANNELS } from '../channels';
@@ -755,27 +755,27 @@ export default function ChatWorkspace({ agentView = false }) {
             <p className="text-xs text-slate-500">
               {q
                 ? searchPending
-                  ? 'Searchingâ€¦'
+                  ? 'Searching…'
                   : `${visible.length} result${visible.length === 1 ? '' : 's'}`
                 : `${sorted.length} chats`}
             </p>
           </div>
           <div className="flex items-center gap-1">
-            <button onClick={() => refresh()} disabled={refreshing} title="Refresh" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 disabled:opacity-50">{refreshing ? 'â€¦' : 'â†»'}</button>
-            {activeId && <button onClick={() => setMobileInbox(false)} title="Close inbox" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 md:hidden">âœ•</button>}
+            <button onClick={() => refresh()} disabled={refreshing} title="Refresh" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 disabled:opacity-50">{refreshing ? '…' : '↻'}</button>
+            {activeId && <button onClick={() => setMobileInbox(false)} title="Close inbox" className="rounded-full p-2 text-slate-500 hover:bg-slate-200 md:hidden">✕</button>}
           </div>
         </div>
         {error && <p className="bg-brand-soft p-2 text-xs text-brand">{error}</p>}
         <div className="border-b border-slate-200 px-3 py-2">
           <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">âŒ•</span>
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">⌕</span>
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search chats or messages"
               className="w-full rounded-xl bg-slate-100 py-2 pl-9 pr-8 text-sm text-slate-800 outline-none ring-1 ring-transparent focus:bg-white focus:ring-sky-300"
             />
-            {search && <button type="button" onClick={() => setSearch('')} title="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700">âœ•</button>}
+            {search && <button type="button" onClick={() => setSearch('')} title="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700">✕</button>}
           </div>
         </div>
         <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 px-2 py-1.5">
@@ -870,7 +870,7 @@ export default function ChatWorkspace({ agentView = false }) {
                       : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
                   }`}
                 >
-                  ðŸ‘¤ {a.name} ({a.count})
+                  👤 {a.name} ({a.count})
                 </button>
               ))}
             </>
@@ -897,7 +897,7 @@ export default function ChatWorkspace({ agentView = false }) {
                   <div className="min-w-0 flex-1 border-b border-slate-100 py-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5 truncate text-[15px] font-medium text-slate-800">
-                        {c.pinned_at ? <span title="Pinned chat" className="text-[11px] text-amber-500">ðŸ“Œ</span> : null}
+                        {c.pinned_at ? <span title="Pinned chat" className="text-[11px] text-amber-500">📌</span> : null}
                         <span className="truncate">{c.contact_name}</span>
                       </span>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -909,11 +909,11 @@ export default function ChatWorkspace({ agentView = false }) {
                       <span className={`truncate text-sm ${q && c.match_snippet ? 'text-amber-700' : 'text-slate-500'}`} title={q && c.match_snippet ? c.match_snippet : undefined}>
                         {q && c.match_snippet ? (
                           <>
-                            <span aria-hidden="true" className="mr-1">ðŸ”</span>
+                            <span aria-hidden="true" className="mr-1">🔍</span>
                             {highlightMatch(c.match_snippet, search)}
                           </>
                         ) : c.deleted_at && user?.role === 'owner' ? (
-                          `Deleted by ${c.deleted_by_name || 'staff'} Â· ${c.last_message || ''}`
+                          `Deleted by ${c.deleted_by_name || 'staff'} · ${c.last_message || ''}`
                         ) : (
                           c.last_message || (c.status === 'resolved' ? 'Resolved' : 'No messages yet')
                         )}
