@@ -66,8 +66,19 @@ export default function ChatWorkspace({ agentView = false }) {
   const isStaff = user && (user.role === 'admin' || user.role === 'owner');
   const isOwner = user?.role === 'owner';
   const [activeTab, setActiveTab] = useState('all');
+  // Multi-select channel filter: [] means "all channels". Older versions stored
+  // a single string ('all' or a channel key), so accept both formats.
   const [channelFilter, setChannelFilter] = useState(() => {
-    try { return localStorage.getItem('inbox-channel-filter') || 'all'; } catch { return 'all'; }
+    try {
+      const raw = localStorage.getItem('inbox-channel-filter');
+      if (!raw || raw === 'all') return [];
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((key) => CHANNELS[key]);
+      if (CHANNELS[raw]) return [raw];
+      return [];
+    } catch {
+      return [];
+    }
   });
   const [conversations, setConversations] = useState([]);
   const [agents, setAgents] = useState([]);
@@ -148,10 +159,26 @@ export default function ChatWorkspace({ agentView = false }) {
         return false;
       }
     }
-    // Channel filter: lock the inbox to one channel when selected.
-    const ch = channelFilterRef.current;
-    if (ch !== 'all' && conversation.channel !== ch) return false;
+    // Channel filter: [] = all channels, otherwise the chat must be in the
+    // selected set (one or more channels can be ticked at the same time).
+    const ch = channelFilterRef.current || [];
+    if (ch.length && !ch.includes(conversation.channel)) return false;
     return true;
+  }
+
+  function persistChannelFilter(next) {
+    setChannelFilter(next);
+    try {
+      localStorage.setItem('inbox-channel-filter', JSON.stringify(next));
+    } catch {}
+  }
+
+  function toggleChannelFilter(key) {
+    const current = channelFilterRef.current || [];
+    const next = current.includes(key)
+      ? current.filter((k) => k !== key)
+      : [...current, key];
+    persistChannelFilter(next);
   }
 
   function startListResize(e) {
@@ -201,12 +228,17 @@ export default function ChatWorkspace({ agentView = false }) {
         setActiveId(id);
         setMessages(list);
         setActive(conversation);
-        // When a chat is opened, default the inbox to that chat's channel.
+        // When a chat is opened, make sure its channel is part of the filter.
+        // If no channel is ticked yet (all channels), default to that channel.
         if (conversation?.channel) {
           setChannelFilter((prev) => {
-            if (prev === conversation.channel) return prev;
-            try { localStorage.setItem('inbox-channel-filter', conversation.channel); } catch {}
-            return conversation.channel;
+            const list = Array.isArray(prev) ? prev : [];
+            if (list.includes(conversation.channel)) return prev;
+            const next = list.length ? [...list, conversation.channel] : [conversation.channel];
+            try {
+              localStorage.setItem('inbox-channel-filter', JSON.stringify(next));
+            } catch {}
+            return next;
           });
         }
         // On mobile: when a chat opens, close the list drawer and the notes drawer.
@@ -222,7 +254,7 @@ export default function ChatWorkspace({ agentView = false }) {
         console.error(e);
       }
     },
-    [isOwner]
+    []
   );
 
   const refresh = useCallback(
@@ -765,38 +797,46 @@ export default function ChatWorkspace({ agentView = false }) {
             <span className="mx-1 h-4 w-px shrink-0 bg-slate-300" />
             <button
               type="button"
-              onClick={() => {
-                setChannelFilter('all');
-                try { localStorage.setItem('inbox-channel-filter', 'all'); } catch {}
-              }}
+              onClick={() => persistChannelFilter([])}
+              title="Show chats from every channel"
               className={`whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                channelFilter === 'all'
+                channelFilter.length === 0
                   ? 'bg-slate-800 text-white shadow-sm'
                   : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
               }`}
             >
               All channels
             </button>
-            {Object.entries(CHANNELS).map(([key, ch]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  setChannelFilter(key);
-                  try { localStorage.setItem('inbox-channel-filter', key); } catch {}
-                }}
-                title={`Show only ${ch.label} chats`}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                  channelFilter === key
-                    ? 'text-white shadow-sm'
-                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                }`}
-                style={channelFilter === key ? { background: ch.color } : undefined}
-              >
-                <span className="h-2 w-2 rounded-full" style={{ background: channelFilter === key ? '#fff' : ch.color }} />
-                {ch.short || ch.label}
-              </button>
-            ))}
+            {Object.entries(CHANNELS).map(([key, ch]) => {
+              const checked = channelFilter.includes(key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => toggleChannelFilter(key)}
+                  title={`${checked ? 'Hide' : 'Show'} ${ch.label} chats`}
+                  aria-pressed={checked}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                    checked
+                      ? 'text-white shadow-sm'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                  }`}
+                  style={checked ? { background: ch.color } : undefined}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-3.5 w-3.5 items-center justify-center rounded-[4px] border text-[9px] font-bold ${
+                      checked
+                        ? 'border-white/70 bg-white/20 text-white'
+                        : 'border-slate-300 text-transparent'
+                    }`}
+                  >
+                    ✓
+                  </span>
+                  {ch.short || ch.label}
+                </button>
+              );
+            })}
           </>
           {/* Agent tabs (admin/owner only): click = that agent's chats,
               clicking the active chip again = the filter is removed.

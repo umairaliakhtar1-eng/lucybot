@@ -897,8 +897,19 @@ function listConversations({ status, channel, unread, agent, q, limit = 200, inc
     params.push(status);
   }
   if (channel && channel !== 'all') {
-    conditions.push('c.channel = ?');
-    params.push(channel);
+    // The UI can tick several channels at once, so accept a comma-separated
+    // list (e.g. "facebook,whatsapp") as well as a single channel key.
+    const channels = String(channel)
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (channels.length === 1) {
+      conditions.push('c.channel = ?');
+      params.push(channels[0]);
+    } else if (channels.length) {
+      conditions.push(`c.channel IN (${channels.map(() => '?').join(', ')})`);
+      params.push(...channels);
+    }
   }
   if (unread) {
     conditions.push('c.unread > 0');

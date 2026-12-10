@@ -81,7 +81,12 @@ export const api = {
   conversations: (params = {}) => {
     const qs = new URLSearchParams();
     if (params.status && params.status !== 'all') qs.set('status', params.status);
-    if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
+    if (params.channel) {
+      // Channel can be a single key or an array (multi-select filter).
+      const list = Array.isArray(params.channel) ? params.channel : [params.channel];
+      const channels = list.filter((key) => key && key !== 'all');
+      if (channels.length) qs.set('channel', channels.join(','));
+    }
     if (params.unread) qs.set('unread', '1');
     if (params.agent && params.agent !== 'all') qs.set('agent', params.agent);
     if (params.q && String(params.q).trim()) qs.set('q', String(params.q).trim());
