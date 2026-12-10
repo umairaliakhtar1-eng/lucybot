@@ -1,5 +1,6 @@
 const config = require('../config');
 const { resolveCredentials, graphUrl } = require('./send');
+const metaRate = require('./meta-rate');
 
 // Calling the Graph API on every inbound message was slow (and hit rate limits).
 // Cache the contact's name/photo: successful lookups for 30 min, fallbacks for 5 min.
@@ -12,6 +13,10 @@ async function resolveContact(channel, externalId, connectionId) {
   const key = `${channel}:${connectionId || 'env'}:${externalId}`;
   const cached = contactCache.get(key);
   if (cached && Date.now() - cached.at < cached.ttl) return cached.info;
+
+  // While Meta is rate-limiting the app, do not spend the remaining quota on
+  // best-effort name/photo lookups - the fallback id is good enough.
+  if (metaRate.coolingDown()) return { name: externalId, photo: null };
 
   const info = await fetchContact(channel, externalId, connectionId);
   if (contactCache.size > 5000) contactCache.clear();
@@ -36,6 +41,10 @@ async function fetchContact(channel, externalId, connectionId) {
       if (data && (data.name || data.profile_pic)) {
         return { name: data.name || externalId, photo: data.profile_pic || null };
       }
+      if (data && data.error && metaRate.isRateLimitError(data.error)) {
+        metaRate.markRateLimited();
+        return { name: externalId, photo: null };
+      }
       // A direct PSID lookup can fail (dev-mode app / expired PSID).
       // The Messenger page-conversations edge can provide the participant name.
       const viaConv = await facebookNameFromConversations(creds, externalId);
@@ -58,6 +67,7 @@ async function fetchContact(channel, externalId, connectionId) {
         };
       }
       if (data && data.error) {
+        if (metaRate.isRateLimitError(data.error)) metaRate.markRateLimited();
         console.warn(`[userinfo] IG resolve fail for ${externalId}: ${data.error.message}`);
       }
     }
@@ -73,6 +83,7 @@ const fbCache = new Map();
 
 async function facebookNameFromConversations(creds, externalId) {
   if (!creds.accountId || !creds.token) return null;
+  if (metaRate.coolingDown()) return null;
   const key = `${creds.connectionId || 'env'}:${creds.accountId}`;
 
   const cached = fbCache.get(key);
@@ -94,15 +105,22 @@ async function loadParticipants(creds) {
     while (next && seen.size < 500) {
       const res = await fetch(next);
       const data = await res.json();
-      if (data.error) break;
+      if (data.error) {
+        if (metaRate.isRateLimitError(data.error)) metaRate.markRateLimited();
+        break;
+      }
       for (const c of data.data || []) {
         for (const p of (c.participants && c.participants.data) || []) {
           if (!p || p.id === creds.accountId) continue;
           map.byId[p.id] = p.name;
           if (p.email) map.byEmail[p.email] = p.name;
+          seen.add(p.id);
         }
       }
       next = data.paging && data.paging.next ? data.paging.next : null;
+      // Pace the participant pages as well - this fallback used to fire up to
+      // five back-to-back calls per lookup, which contributed to #4 limits.
+      if (next) await new Promise((r) => setTimeout(r, 250));
     }
     return map;
   } catch {

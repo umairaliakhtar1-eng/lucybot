@@ -2,6 +2,7 @@ const config = require('../config');
 const db = require('../db');
 const { graphUrl } = require('./send');
 const { telegramApi, secretForToken } = require('./telegram');
+const metaRate = require('./meta-rate');
 
 // Verify a token against the Meta Graph - if the token is valid, we also get
 // the account name/ID, which is ideal for showing in the UI.
@@ -29,7 +30,13 @@ async function verifyToken(channel, creds) {
       `${graphUrl(host, node)}?fields=id,name,username&access_token=${encodeURIComponent(creds.token)}`
     );
     const data = await res.json();
-    if (data.error) return { ok: false, error: data.error.message };
+    if (data.error) {
+      if (metaRate.isRateLimitError(data.error)) {
+        metaRate.markRateLimited();
+        return { ok: false, error: metaRate.friendlyMessage(), rate_limited: true };
+      }
+      return { ok: false, error: data.error.message };
+    }
     if (data.id) {
       return {
         ok: true,
@@ -146,6 +153,11 @@ async function trySubscribe(buildUrl, fieldSets) {
     const data = await res.json().catch(() => ({}));
     if (!data.error) {
       return { ok: true, success: data.success !== false, fields };
+    }
+    if (metaRate.isRateLimitError(data.error)) {
+      metaRate.markRateLimited();
+      lastError = metaRate.friendlyMessage();
+      break;
     }
     lastError = data.error.message || data.error.type || `Subscription failed (HTTP ${res.status})`;
     const message = String(lastError).toLowerCase();

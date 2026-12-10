@@ -3,6 +3,7 @@ const path = require('node:path');
 const config = require('../config');
 const db = require('../db');
 const { telegramApi, botUrl } = require('./telegram');
+const metaRate = require('./meta-rate');
 
 // There are two credential sources:
 //  1) A connection added via the UI (connections table) -> priority
@@ -100,6 +101,19 @@ async function graphPost(host, path, accessToken, body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.error) {
     const err = data.error || {};
+    // App-level quota hit (#4 etc.) - show a clear message and start a cooldown
+    // so background jobs (sync, contact lookups) stop adding to the problem.
+    if (metaRate.isRateLimitError(err)) {
+      metaRate.markRateLimited();
+      return {
+        ok: false,
+        error: metaRate.friendlyMessage(),
+        blocked: false,
+        rate_limited: true,
+        code: err.code,
+        subcode: err.error_subcode,
+      };
+    }
     const code = err.code;
     const sub = err.error_subcode;
     const blocked = code === 10 || code === 200 || code === 551 || sub === 2018109 || /blocked|not available|recipient/i.test(err.message || '');
@@ -320,7 +334,13 @@ async function describeAccount(channel, connectionId) {
       `${graphUrl(host, node)}?fields=id,name,username&access_token=${encodeURIComponent(creds.token)}`
     );
     const data = await res.json();
-    if (data.error) return { ok: false, error: data.error.message };
+    if (data.error) {
+      if (metaRate.isRateLimitError(data.error)) {
+        metaRate.markRateLimited();
+        return { ok: false, error: metaRate.friendlyMessage(), rate_limited: true };
+      }
+      return { ok: false, error: data.error.message };
+    }
     return {
       ok: true,
       id: data.id || creds.accountId || null,

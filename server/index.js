@@ -24,6 +24,7 @@ async function main() {
   const backup = require('./services/backup');
   const bootstrap = require('./services/bootstrap');
   const { syncConnection } = require('./services/sync');
+  const metaRate = require('./services/meta-rate');
 
   db.seedAdmin();
   db.seedOwner();
@@ -66,6 +67,11 @@ async function main() {
 
     console.log('[auto-sync] DB is empty - importing old chats...');
     for (const conn of conns) {
+      // A previous connection already exhausted Meta's app-level quota.
+      if (metaRate.coolingDown()) {
+        console.warn('[auto-sync] Meta is rate-limiting the app - stopping the import.');
+        break;
+      }
       try {
         const result = await syncConnection(conn);
         console.log(
@@ -79,7 +85,7 @@ async function main() {
         console.warn(`[auto-sync] ${conn.channel} (id ${conn.id}) fail: ${e.message}`);
       }
       // Gap between connections — give Meta some breathing room.
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, 1500));
     }
   }
 

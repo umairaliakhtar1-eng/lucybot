@@ -1,5 +1,6 @@
 const db = require('../db');
 const { graphUrl } = require('./send');
+const metaRate = require('./meta-rate');
 
 // Imports PRE-EXISTING chats for the account from Meta's "conversations" edge.
 // Meta does not expose the full history via the API, but:
@@ -48,6 +49,13 @@ async function syncConnection(conn) {
     return result;
   }
 
+  // Another request already hit Meta's app-level limit. Do not add more calls.
+  if (metaRate.coolingDown()) {
+    result.error = metaRate.friendlyMessage();
+    result.rate_limited = true;
+    return result;
+  }
+
   // How to identify our own account among participants/messages.
   // On Instagram, the account's scoped ID inside conversations ("ig_id")
   // has a different format from accountId, so matching by username is safer.
@@ -73,9 +81,9 @@ async function syncConnection(conn) {
         // When Meta rate-limits or temporarily blocks us (as this feature
         // recently triggered), stop immediately — do not keep hammering and
         // make the block worse. Give the UI a simple, clear error message.
-        if (isMetaBlocked(data.error)) {
-          result.error =
-            'Meta has temporarily blocked us (because of too many requests). Please try again in a few hours - your data is safe and nothing has been deleted.';
+        if (metaRate.isRateLimitError(data.error)) {
+          metaRate.markRateLimited();
+          result.error = metaRate.friendlyMessage();
           result.rate_limited = true;
           break;
         }
@@ -90,10 +98,10 @@ async function syncConnection(conn) {
       }
       url = data.paging && data.paging.next ? data.paging.next : null;
 
-      // Give Meta some breathing room — an ~800ms gap between pages; otherwise
+      // Give Meta some breathing room — a 1.2s gap between pages; otherwise
       // reading 800+ threads at once gets the account blocked (which is exactly
       // what happened last time).
-      if (url) await sleep(800);
+      if (url) await sleep(1200);
     }
   } catch (err) {
     result.error = err.message;
@@ -106,26 +114,12 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Detects Meta's rate-limit / temporary block errors.
-function isMetaBlocked(err) {
-  if (!err) return false;
-  const code = Number(err.code);
-  const msg = String(err.message || '').toLowerCase();
-  if ([613, 4, 17, 368, 80004, 100].includes(code)) return true;
-  return (
-    msg.includes('temporarily blocked') ||
-    msg.includes('blocked from taking this action') ||
-    msg.includes('rate limit') ||
-    msg.includes('too many requests') ||
-    msg.includes('throttled')
-  );
-}
-
 // Tries to look up the account's username (needed for IG — there, message and
 // participant IDs are in a scoped format that does not match accountId).
 // Returns null on failure — sender detection then uses the ID only
 // (which is enough for FB).
 async function resolveSelfUsername(conn) {
+  if (metaRate.coolingDown()) return null;
   try {
     const host = conn.apiHost === 'instagram' ? 'instagram' : 'facebook';
     const url = `${graphUrl(host, conn.accountId)}?fields=id,username&access_token=${encodeURIComponent(conn.token)}`;

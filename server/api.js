@@ -789,7 +789,15 @@ router.post('/conversations/:id/reply', requireAuth, async (req, res) => {
     if (result.blocked) db.setConversationBlocked(conversation.id, true);
     const full = db.getConversation(conversation.id);
     if (result.blocked) broadcast('conversation', { conversation: full });
-    return res.status(502).json({ error: result.error || 'Failed to send message', blocked: !!result.blocked, conversation: full });
+    // 429 = Meta's app-level rate limit, so the client can show the friendly
+    // message and the user knows to wait instead of retrying instantly.
+    const status = result.rate_limited ? 429 : 502;
+    return res.status(status).json({
+      error: result.error || 'Failed to send message',
+      blocked: !!result.blocked,
+      rate_limited: !!result.rate_limited,
+      conversation: full,
+    });
   }
 
   if (conversation.blocked) db.setConversationBlocked(conversation.id, false);
@@ -841,7 +849,11 @@ router.post('/conversations/:id/messages/:messageId/edit', requireAuth, async (r
 
   const result = await dispatchSend(conversation, conversation.external_id, body, null);
   if (!result.ok) {
-    return res.status(502).json({ error: result.error || 'Failed to send edited message' });
+    const status = result.rate_limited ? 429 : 502;
+    return res.status(status).json({
+      error: result.error || 'Failed to send edited message',
+      rate_limited: !!result.rate_limited,
+    });
   }
 
   const record = db.addMessage({
@@ -1182,7 +1194,10 @@ router.post('/connections/:id/verify', requireAuth, requireAdmin, async (req, re
   if (!conn) return res.status(404).json({ error: 'Connection not found' });
 
   const result = await verifyToken(conn.channel, conn);
-  if (!result.ok) return res.status(400).json({ error: result.error });
+  if (!result.ok) {
+    const status = result.rate_limited ? 429 : 400;
+    return res.status(status).json({ error: result.error, rate_limited: !!result.rate_limited });
+  }
 
   res.json({ ok: true, account: result });
 });
@@ -1225,8 +1240,10 @@ router.post('/connections/:id/subscribe', requireAuth, requireAdmin, async (req,
   const hookResult = await subscribeWebhook(conn.channel, conn, callbackUrl);
 
   if (!hookResult.ok) {
-    return res.status(400).json({
+    const status = /temporarily limiting/i.test(hookResult.error || '') ? 429 : 400;
+    return res.status(status).json({
       error: hookResult.error,
+      rate_limited: status === 429,
       account_linked: accountResult.ok ? accountResult.success : false,
       account_error: accountResult.ok ? null : accountResult.error,
     });
@@ -1436,8 +1453,8 @@ router.post('/connections/:id/sync', requireAuth, requireAdmin, async (req, res)
   }
 
   const result = await syncConnection(conn);
-  const status = result.error ? 400 : 200;
-  res.status(status).json({ ok: !result.error, result });
+  const status = result.rate_limited ? 429 : result.error ? 400 : 200;
+  res.status(status).json({ ok: !result.error, result, rate_limited: !!result.rate_limited });
 });
 
 // -------------------------------------------------------------- admin: agents
