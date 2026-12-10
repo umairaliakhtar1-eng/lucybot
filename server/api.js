@@ -1105,8 +1105,13 @@ function readConnectionInput(body) {
   if (channel === 'facebook' && !input.accountId) {
     return { error: 'account_id (Page ID) is required for Facebook' };
   }
-  if (channel === 'instagram' && !input.accountId) {
-    return { error: 'account_id (IG Account ID) is required for Instagram' };
+  // Instagram Login tokens (IGAA...) can detect their professional account id
+  // from /me, so account_id may be left blank there.
+  if (channel === 'instagram' && !input.accountId && !input.token.startsWith('IGAA')) {
+    return {
+      error:
+        'account_id (IG Account ID) is required for Instagram with a Facebook Login token. With an Instagram Login token (IGAA...) it is detected automatically.',
+    };
   }
   if (channel === 'whatsapp' && !input.accountId) {
     return { error: 'account_id (Phone Number ID) is required for WhatsApp' };
@@ -1138,11 +1143,21 @@ router.post('/connections', requireAuth, requireAdmin, async (req, res) => {
     }
   }
 
+  // Instagram Login (IGAA...) tokens also know their own professional account
+  // id via /me. Save it so webhooks match this connection exactly (and allow
+  // adding the connection without hunting for the numeric ID).
+  if (created.channel === 'instagram' && created.apiHost === 'instagram') {
+    const verified = await verifyToken('instagram', created);
+    if (verified.ok && verified.id) {
+      created = db.updateConnection(created.id, { accountId: String(verified.id) }) || created;
+    }
+  }
+
   broadcast('connections', {});
   res.status(201).json({ connection: toPublic(created) });
 });
 
-router.patch('/connections/:id', requireAuth, requireAdmin, (req, res) => {
+router.patch('/connections/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const existing = db.getConnection(id);
   if (!existing) return res.status(404).json({ error: 'Connection not found' });
@@ -1173,7 +1188,22 @@ router.patch('/connections/:id', requireAuth, requireAdmin, (req, res) => {
   }
   patch.extra = extra;
 
-  const updated = db.updateConnection(id, patch);
+  let updated = db.updateConnection(id, patch);
+  // If an Instagram Login token was added (or the account id is blank), let the
+  // token tell us which professional account it belongs to. This also fixes
+  // connections that were switched from Facebook Login to Instagram Login.
+  const newIgLoginToken = Boolean(body.token && String(body.token).trim().startsWith('IGAA'));
+  if (
+    updated &&
+    updated.channel === 'instagram' &&
+    updated.apiHost === 'instagram' &&
+    (!updated.accountId || newIgLoginToken)
+  ) {
+    const verified = await verifyToken('instagram', updated);
+    if (verified.ok && verified.id) {
+      updated = db.updateConnection(id, { accountId: String(verified.id) }) || updated;
+    }
+  }
   broadcast('connections', {});
   res.json({ connection: toPublic(updated) });
 });
@@ -1283,8 +1313,9 @@ router.get('/connections/:id/webhook-status', requireAuth, requireAdmin, async (
     }
     if (conn.channel === 'facebook' || conn.channel === 'instagram') {
       const host = conn.apiHost === 'instagram' ? 'instagram' : 'facebook';
+      const node = conn.accountId || (conn.channel === 'instagram' && host === 'instagram' ? 'me' : conn.accountId);
       const url =
-        `${graphUrl(host, `${conn.accountId}/subscribed_apps`)}` +
+        `${graphUrl(host, `${node}/subscribed_apps`)}` +
         `?access_token=${encodeURIComponent(conn.token)}`;
       const r = await fetch(url);
       out.account_subscribed_apps = await r.json().catch(() => ({}));
@@ -1391,7 +1422,10 @@ router.post('/connections/refresh-page-token', requireAuth, requireOwner, async 
       if (conn.channel === 'facebook') {
         db.updateConnection(conn.id, { token: page.access_token, apiHost: 'facebook' });
         applied.push(conn.id);
-      } else if (conn.channel === 'instagram') {
+      } else if (conn.channel === 'instagram' && conn.api_host !== 'instagram') {
+        // Only migrate Facebook-hosted Instagram connections. An Instagram
+        // Login (IGAA...) connection is independent of the Facebook page and
+        // must keep its own token.
         const patch = { token: page.access_token, apiHost: 'facebook' };
         if (igAccountId) patch.accountId = igAccountId;
         db.updateConnection(conn.id, patch);

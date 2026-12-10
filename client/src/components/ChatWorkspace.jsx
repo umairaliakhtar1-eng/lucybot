@@ -950,6 +950,7 @@ export default function ChatWorkspace({ agentView = false }) {
               </button>
             );
           })}
+          {!loading && visible.length === 0 && (
             <p className="p-4 text-sm text-slate-400">
               {q
                 ? (searchPending ? 'Searching...' : `No chats found for "${search}".`)

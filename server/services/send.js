@@ -22,6 +22,14 @@ function resolveCredentials(channel, connectionId) {
   }
 
   if (conn && conn.enabled) {
+    // Instagram can be linked through both Facebook Login and Instagram Login.
+    // If this conversation is attached to an old Facebook-hosted connection but
+    // an Instagram Login connection exists for the same account, send through
+    // the independent one (replies keep working after a Facebook suspension).
+    if (channel === 'instagram' && conn.apiHost !== 'instagram' && conn.accountId) {
+      const better = db.findConnectionForChannel('instagram', conn.accountId);
+      if (better && better.apiHost === 'instagram') conn = better;
+    }
     return {
       source: 'connection',
       connectionId: conn.id,
@@ -53,13 +61,15 @@ function resolveCredentials(channel, connectionId) {
       config.igAccessToken && config.igAccessToken.startsWith('IGAA')
         ? config.igAccessToken
         : config.pageAccessToken || config.igAccessToken;
+    const isIgLogin = Boolean(igToken && igToken.startsWith('IGAA'));
     return {
       source: 'env',
       connectionId: null,
       token: igToken,
       accountId: config.igAccountId,
-      appSecret: config.appSecret,
-      apiHost: igToken && igToken.startsWith('IGAA') ? 'instagram' : 'facebook',
+      appId: isIgLogin ? config.igAppId || config.appId : config.appId,
+      appSecret: isIgLogin ? config.igAppSecret || config.appSecret : config.appSecret,
+      apiHost: isIgLogin ? 'instagram' : 'facebook',
       extra: {},
     };
   }
@@ -186,7 +196,10 @@ function sendFacebook(creds, psid, text, attachment) {
 }
 
 function sendInstagram(creds, igsid, text, attachment) {
-  if (!creds.accountId) {
+  // Instagram Login (graph.instagram.com) accepts /me for the token's own
+  // professional account, so a blank account id is still usable there.
+  const instagramLogin = creds.apiHost === 'instagram';
+  if (!creds.accountId && !instagramLogin) {
     return { ok: false, error: 'Instagram account id (IG account ID) is required to send' };
   }
   if (!creds.token) return { ok: false, error: 'No Instagram access token configured' };
@@ -194,8 +207,8 @@ function sendInstagram(creds, igsid, text, attachment) {
   // accept "me", so fall back to it if Meta says the account node is not
   // supported. HUMAN_AGENT tagging is Messenger-only, so it is disabled here.
   return sendMetaMessage(creds, igsid, text, attachment, {
-    node: creds.accountId,
-    fallbackNode: 'me',
+    node: creds.accountId || 'me',
+    fallbackNode: creds.accountId ? 'me' : null,
     humanAgent: false,
   });
 }
@@ -329,6 +342,32 @@ async function describeAccount(channel, connectionId) {
 
   try {
     const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
+
+    // Instagram Login (graph.instagram.com) uses /me?fields=user_id,username -
+    // `id` there is app-scoped, not the professional account id.
+    if (channel === 'instagram' && host === 'instagram') {
+      const meRes = await fetch(
+        `${graphUrl('instagram', 'me')}?fields=user_id,username,name,profile_picture_url&access_token=${encodeURIComponent(creds.token)}`
+      );
+      const meData = await meRes.json();
+      if (meData.error) {
+        if (metaRate.isRateLimitError(meData.error)) {
+          metaRate.markRateLimited();
+          return { ok: false, error: metaRate.friendlyMessage(), rate_limited: true };
+        }
+        return { ok: false, error: meData.error.message };
+      }
+      const me = Array.isArray(meData.data) ? meData.data[0] : meData;
+      if (me) {
+        return {
+          ok: true,
+          id: String(me.user_id || me.id || creds.accountId || ''),
+          name: me.name || me.username || null,
+          username: me.username || null,
+        };
+      }
+    }
+
     const node = creds.accountId || 'me';
     const res = await fetch(
       `${graphUrl(host, node)}?fields=id,name,username&access_token=${encodeURIComponent(creds.token)}`

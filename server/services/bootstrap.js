@@ -15,9 +15,29 @@ const { graphUrl } = require('./send');
 const { telegramApi } = require('./telegram');
 
 // Looks up the account's name/screen-name (best-effort — falls back on failure).
+// Instagram Login (IGAA...) tokens identify the account through /me, not a
+// node lookup. Handles both response shapes Meta uses (object or {data:[...]}).
+async function instagramMe(token) {
+  try {
+    const res = await fetch(
+      `${graphUrl('instagram', 'me')}?fields=user_id,username,name&access_token=${encodeURIComponent(token)}`
+    );
+    const data = await res.json().catch(() => ({}));
+    if (data.error) return null;
+    const node = Array.isArray(data.data) ? data.data[0] : data;
+    return node && (node.user_id || node.id || node.username) ? node : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveAccountLabel(channel, accountId, token, fallback, apiHost) {
   try {
     const host = apiHost || (channel === 'instagram' ? 'instagram' : 'facebook');
+    if (channel === 'instagram' && host === 'instagram') {
+      const me = await instagramMe(token);
+      return (me && (me.username || me.name)) || fallback;
+    }
     const res = await fetch(
       `${graphUrl(host, accountId)}?fields=name,username&access_token=${encodeURIComponent(token)}`
     );
@@ -52,7 +72,16 @@ function extraConnectionsFromEnv() {
       token: item.token,
       appId: item.app_id || config.appId,
       appSecret: item.app_secret || config.appSecret,
-      apiHost: item.api_host || (item.channel === 'instagram' ? 'instagram' : 'facebook'),
+      // Derive the host from the token: IGAA... = Instagram Login
+      // (graph.instagram.com), EAA... = Facebook Login (graph.facebook.com).
+      // An explicit api_host still wins.
+      apiHost:
+        item.api_host ||
+        (item.channel === 'instagram' && !String(item.token).startsWith('IGAA')
+          ? 'facebook'
+          : item.channel === 'instagram'
+            ? 'instagram'
+            : 'facebook'),
       verifyToken: item.verify_token || config.verifyToken,
       extra: item.extra || {},
       fallbackName: item.name || `${item.channel} (env)`,
@@ -75,7 +104,7 @@ function envCandidates() {
       extra: {},
     });
   }
-  if (config.igAccountId) {
+  if (config.igAccessToken || config.pageAccessToken) {
     // Instagram messaging via Facebook Login uses the Page access token
     // (Instagram Login IGAA... tokens are different). So if the IG token is
     // EAA..., give PAGE_ACCESS_TOKEN priority - both channels will then run on
@@ -85,13 +114,17 @@ function envCandidates() {
         ? config.igAccessToken
         : config.pageAccessToken || config.igAccessToken;
     if (igToken) {
+      const isIgLogin = igToken.startsWith('IGAA');
       out.push({
         channel: 'instagram',
-        accountId: config.igAccountId,
+        // For Instagram Login the account id can be auto-detected from /me.
+        accountId: config.igAccountId || '',
         token: igToken,
-        appId: config.appId,
-        appSecret: config.appSecret,
-        apiHost: igToken.startsWith('IGAA') ? 'instagram' : 'facebook',
+        // A dedicated Instagram app keeps working when the Facebook app is
+        // restricted. Fall back to the shared app only when IG_APP_* is absent.
+        appId: isIgLogin ? config.igAppId || config.appId : config.appId,
+        appSecret: isIgLogin ? config.igAppSecret || config.appSecret : config.appSecret,
+        apiHost: isIgLogin ? 'instagram' : 'facebook',
         fallbackName: 'Instagram Account (.env)',
         extra: {},
       });
@@ -129,6 +162,13 @@ async function seedFromEnv() {
   for (const cand of envCandidates()) {
     if (!cand.token) continue;
 
+    // Never use graph.instagram.com with a Facebook Login token (or the other
+    // way round). A wrong host breaks verification and sending, so the token
+    // prefix always decides for Instagram.
+    if (cand.channel === 'instagram') {
+      cand.apiHost = cand.token.startsWith('IGAA') ? 'instagram' : 'facebook';
+    }
+
     let accountId = cand.accountId;
     let name = cand.fallbackName;
 
@@ -146,6 +186,12 @@ async function seedFromEnv() {
         me.data.username ||
         name;
     } else {
+      // Instagram Login tokens expose their professional account id via /me.
+      if (cand.channel === 'instagram' && cand.apiHost === 'instagram' && !accountId) {
+        const me = await instagramMe(cand.token);
+        if (me && me.user_id) accountId = String(me.user_id);
+        if (me && me.username && !cand.fixedName) name = me.username;
+      }
       if (!accountId) continue;
       // Extra connections may carry an explicit label; do not overwrite it
       // with a Graph API lookup (which can fail for a restricted page).

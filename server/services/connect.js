@@ -24,6 +24,37 @@ async function verifyToken(channel, creds) {
   }
 
   const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
+
+  // Instagram Login (graph.instagram.com) has no node lookup by account id -
+  // the token's /me endpoint returns the professional account id + username.
+  if (channel === 'instagram' && host === 'instagram') {
+    try {
+      const res = await fetch(
+        `${graphUrl('instagram', 'me')}?fields=user_id,username,name,profile_picture_url&access_token=${encodeURIComponent(creds.token)}`
+      );
+      const data = await res.json();
+      if (data.error) {
+        if (metaRate.isRateLimitError(data.error)) {
+          metaRate.markRateLimited();
+          return { ok: false, error: metaRate.friendlyMessage(), rate_limited: true };
+        }
+        return { ok: false, error: data.error.message };
+      }
+      const me = Array.isArray(data.data) ? data.data[0] : data;
+      if (me && (me.user_id || me.id || me.username)) {
+        return {
+          ok: true,
+          id: String(me.user_id || me.id || creds.accountId || ''),
+          name: me.name || me.username || null,
+          username: me.username || null,
+        };
+      }
+      return { ok: false, error: 'Token is valid but no Instagram account was found' };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
   const node = creds.accountId || 'me';
   try {
     const res = await fetch(
@@ -83,7 +114,12 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
     };
   }
 
-  if (!creds.appId) return { ok: false, error: 'App ID is missing - it is required for subscription' };
+  // Instagram Login only needs the account-level subscription; its webhook
+  // fields live in the App Dashboard, so an App ID is optional there.
+  const instagramLogin = channel === 'instagram' && creds.apiHost === 'instagram';
+  if (!creds.appId && !instagramLogin) {
+    return { ok: false, error: 'App ID is missing - it is required for subscription' };
+  }
 
   const objectMap = {
     facebook: 'page',
@@ -102,11 +138,8 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
   // has been saved in the connection.
   const appAccessToken = creds.appSecret ? `${creds.appId}|${creds.appSecret}` : creds.token;
 
-  try {
-    // Step 1: app-level webhook subscription. `messaging_referrals` carries the
-    // click-to-message ad referral, but if the app/account does not allow it we
-    // still subscribe to plain messages so the inbox keeps working.
-    const result = await trySubscribe(
+  const subscribeApp = () =>
+    trySubscribe(
       (fields) =>
         `${graphUrl('facebook', `${creds.appId}/subscriptions`)}` +
         `?object=${encodeURIComponent(object)}` +
@@ -114,8 +147,38 @@ async function subscribeWebhook(channel, creds, callbackUrl) {
         `&verify_token=${encodeURIComponent(verifyToken)}` +
         `&fields=${encodeURIComponent(fields)}` +
         `&access_token=${encodeURIComponent(appAccessToken)}`,
-      fieldSetsFor(channel)
+      fieldSetsFor(channel, creds.apiHost)
     );
+
+  // Instagram Login (graph.instagram.com): notifications are enabled per
+  // account via /subscribed_apps (done before this) and webhook fields are
+  // configured in the App Dashboard. The Facebook-app /subscriptions call is
+  // optional here - never let it fail the whole Instagram setup.
+  if (channel === 'instagram' && creds.apiHost === 'instagram') {
+    let message =
+      'Account subscribed. In the App Dashboard open Instagram > Webhooks, set the callback URL + verify token and select the messages fields.';
+    let fields = null;
+    if (creds.appId && creds.appSecret) {
+      try {
+        const result = await subscribeApp();
+        if (result.ok) {
+          fields = result.fields || null;
+          message = `Webhook subscribed on app ${creds.appId}${fields ? ` [${fields}]` : ''}.`;
+        } else {
+          message = `Account subscribed, but app-level subscribe failed: ${result.error}. Set the Instagram webhook fields in the App Dashboard.`;
+        }
+      } catch (err) {
+        message = `Account subscribed, but app-level subscribe failed: ${err.message}. Set the Instagram webhook fields in the App Dashboard.`;
+      }
+    }
+    return { ok: true, success: true, object, fields, message };
+  }
+
+  try {
+    // Step 1: app-level webhook subscription. `messaging_referrals` carries the
+    // click-to-message ad referral, but if the app/account does not allow it we
+    // still subscribe to plain messages so the inbox keeps working.
+    const result = await subscribeApp();
     if (!result.ok) return result;
 
     return {
@@ -139,8 +202,13 @@ const FULL_FIELDS = 'messages,messaging_postbacks,messaging_referrals';
 const BASIC_FIELDS = 'messages,messaging_postbacks';
 const MINIMAL_FIELDS = 'messages';
 
-function fieldSetsFor(channel) {
+function fieldSetsFor(channel, apiHost) {
   if (channel === 'whatsapp') return [MINIMAL_FIELDS];
+  // Instagram Login uses the singular `messaging_referral` field (Facebook
+  // Login / Messenger uses the plural one shown above).
+  if (channel === 'instagram' && apiHost === 'instagram') {
+    return ['messages,messaging_postbacks,messaging_referral', BASIC_FIELDS, MINIMAL_FIELDS];
+  }
   return [FULL_FIELDS, BASIC_FIELDS, MINIMAL_FIELDS];
 }
 
@@ -172,11 +240,16 @@ async function subscribeAccount(channel, creds) {
   // Telegram has no page/IG-style account-level subscribe - the webhook is
   // attached directly to the bot via setWebhook.
   if (channel === 'telegram') return { ok: true, success: true };
-  if (!creds.accountId) return { ok: false, error: 'Account ID is missing' };
+
+  const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
+  const instagramLogin = channel === 'instagram' && host === 'instagram';
+  if (!creds.accountId && !instagramLogin) {
+    return { ok: false, error: 'Account ID is missing' };
+  }
 
   // For Instagram, account_id = IG account id; for a Page, the page id.
-  const node = channel === 'whatsapp' ? creds.accountId : creds.accountId;
-  const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
+  // Instagram Login also accepts /me (the token's own professional account).
+  const node = creds.accountId || 'me';
 
   try {
     // Meta requires `subscribed_fields` explicitly, otherwise:
@@ -186,7 +259,7 @@ async function subscribeAccount(channel, creds) {
         `${graphUrl(host, `${node}/subscribed_apps`)}` +
         `?subscribed_fields=${encodeURIComponent(fields)}` +
         `&access_token=${encodeURIComponent(creds.token)}`,
-      fieldSetsFor(channel)
+      fieldSetsFor(channel, creds.apiHost)
     );
     if (!result.ok) return result;
     return { ok: true, success: result.success, fields: result.fields };

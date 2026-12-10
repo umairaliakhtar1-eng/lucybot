@@ -22,6 +22,14 @@ const config = {
   pageId: process.env.PAGE_ID || '',
   igAccessToken: process.env.IG_ACCESS_TOKEN || '',
   igAccountId: process.env.IG_ACCOUNT_ID || '',
+  // Optional: a separate Meta app that only has the Instagram product. Using
+  // its App ID/Secret with an IGAA (Instagram Login) token keeps Instagram
+  // working even if the Facebook app/page is restricted or suspended.
+  igAppId: process.env.IG_APP_ID || process.env.INSTAGRAM_APP_ID || '',
+  igAppSecret: process.env.IG_APP_SECRET || process.env.INSTAGRAM_APP_SECRET || '',
+  // Optional: a verify token for the dedicated Instagram app's webhook. Falls
+  // back to the shared VERIFY_TOKEN when not set.
+  igVerifyToken: process.env.IG_VERIFY_TOKEN || '',
   waAccessToken: process.env.WA_ACCESS_TOKEN || '',
   waPhoneNumberId: process.env.WA_PHONE_NUMBER_ID || '',
   waOwnNumber: (process.env.WA_OWN_NUMBER || '').replace(/[^0-9]/g, ''),

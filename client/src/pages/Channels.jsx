@@ -9,8 +9,20 @@ const FIELDS = {
     { key: 'token', label: 'Page Access Token', required: true, secret: true, placeholder: 'EAAG...' },
   ],
   instagram: [
-    { key: 'account_id', label: 'IG Account ID', required: true, placeholder: '17841400000000000' },
-    { key: 'token', label: 'Instagram Access Token', required: true, secret: true, placeholder: 'IGAA...' },
+    {
+      key: 'account_id',
+      label: 'IG Account ID (optional)',
+      placeholder: '17841400000000000',
+      hint: 'With an Instagram Login token (IGAA...) leave this empty — it is detected automatically.',
+    },
+    {
+      key: 'token',
+      label: 'Instagram Access Token',
+      required: true,
+      secret: true,
+      placeholder: 'IGAA...',
+      hint: 'IGAA... = Instagram Login (works without Facebook). EAA... = Facebook Login.',
+    },
   ],
   whatsapp: [
     { key: 'account_id', label: 'Phone Number ID', required: true, placeholder: '123456789012345' },

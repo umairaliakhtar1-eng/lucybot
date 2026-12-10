@@ -695,17 +695,35 @@ function deleteConnection(id) {
 // The account for this channel whose webhook payload came from this
 // conversation. First an exact account_id match, otherwise the first enabled
 // connection for the channel.
+function pickConnection(rows, channel) {
+  if (!rows.length) return null;
+  // When the same Instagram account is linked to both apps, prefer the
+  // Instagram Login connection (IGAA / graph.instagram.com) because it does not
+  // depend on a Facebook page/app. Newest wins if both are Instagram Login.
+  if (channel === 'instagram') {
+    rows.sort((a, b) => {
+      const aLogin = a.api_host === 'instagram' ? 1 : 0;
+      const bLogin = b.api_host === 'instagram' ? 1 : 0;
+      return bLogin - aLogin || b.id - a.id;
+    });
+  } else {
+    rows.sort((a, b) => a.id - b.id);
+  }
+  return resolvedConnection(rows[0]);
+}
+
 function findConnectionForChannel(channel, accountId) {
   if (accountId) {
     const byAccount = db
-      .prepare('SELECT * FROM connections WHERE channel = ? AND account_id = ? AND enabled = 1 LIMIT 1')
-      .get(channel, String(accountId));
-    if (byAccount) return resolvedConnection(byAccount);
+      .prepare('SELECT * FROM connections WHERE channel = ? AND account_id = ? AND enabled = 1')
+      .all(String(accountId));
+    const match = pickConnection(byAccount, channel);
+    if (match) return match;
   }
   const first = db
-    .prepare('SELECT * FROM connections WHERE channel = ? AND enabled = 1 ORDER BY id LIMIT 1')
-    .get(channel);
-  return first ? resolvedConnection(first) : null;
+    .prepare('SELECT * FROM connections WHERE channel = ? AND enabled = 1')
+    .all(channel);
+  return pickConnection(first, channel);
 }
 
 // webhook.js needs this list: every app secret to verify signatures, and

@@ -53,9 +53,10 @@ async function fetchContact(channel, externalId, connectionId) {
 
     if (channel === 'instagram') {
       const host = creds.apiHost === 'instagram' ? 'instagram' : 'facebook';
-      // Instagram Login accounts resolve via a scoped user node on
-      // graph.instagram.com; on FB-hosted IG a direct scoped-user lookup works.
-      const node = host === 'instagram' && creds.accountId ? `${creds.accountId}` : externalId;
+      // The IGSID (webhook sender id) is the lookup key on both hosts:
+      // graph.instagram.com/<IGSID> for Instagram Login and
+      // graph.facebook.com/<IGSID> for Facebook-hosted Instagram.
+      const node = externalId;
       const res = await fetch(
         `${graphUrl(host, node)}?fields=username,name,profile_pic&access_token=${encodeURIComponent(creds.token)}`
       );

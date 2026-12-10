@@ -16,13 +16,21 @@ const router = express.Router();
 const relaxSig = process.env.WEBHOOK_SIG_RELAX === 'true';
 
 function allSecrets() {
-  const fromEnv = (config.appSecret || '').split(',').map((s) => s.trim()).filter(Boolean);
+  // A dedicated Instagram app (IG_APP_SECRET) has a different signature, so
+  // include it alongside the shared Facebook app secret.
+  const fromEnv = (config.appSecret || '')
+    .split(',')
+    .concat(config.igAppSecret || '')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const fromDb = db.listAllAppSecrets();
   return [...new Set([...fromEnv, ...fromDb])];
 }
 
 function allVerifyTokens() {
-  return [...new Set([config.verifyToken, ...db.listAllVerifyTokens()].filter(Boolean))];
+  return [
+    ...new Set([config.verifyToken, config.igVerifyToken, ...db.listAllVerifyTokens()].filter(Boolean)),
+  ];
 }
 
 function verifyHubSignature(req) {

@@ -215,6 +215,28 @@ ngrok http 4000
 4. Meta App → **Webhooks → Instagram** → same callback URL (`/webhook`) + verify token
    → subscribe to the **`messages`** field
 
+### Instagram without Facebook (Instagram Login)
+
+If the Facebook account/page is suspended or you don't want Instagram to depend
+on Facebook, use a separate Meta app with the **Instagram** product and an
+**Instagram Login** token (`IGAA...`):
+
+1. Create a new Meta app (type **Business**) and add the **Instagram** product.
+2. App Dashboard → **Instagram → API setup with Instagram business login**
+   → **Generate token** for your Instagram professional account.
+3. Channels → Instagram → paste the `IGAA...` token. **IG Account ID is
+   optional** — it is detected automatically from the token.
+4. Put that app's **App ID / App Secret** in the connection (or `IG_APP_ID` /
+   `IG_APP_SECRET` in `.env`) so webhook signatures verify.
+5. In the App Dashboard → **Instagram → Webhooks**, set the same callback URL
+   (`/webhook`) + verify token and select the `messages` field.
+6. On the connection card click **Subscribe on Meta** to enable notifications
+   for the account.
+
+> Instagram Login uses `graph.instagram.com`; Facebook Login (`EAA...`) uses
+> `graph.facebook.com`. The app picks the right host from the token prefix, so
+> both can live side by side.
+
 ---
 
 ## 3) Connect WhatsApp (optional)
