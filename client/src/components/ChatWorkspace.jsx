@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext.jsx';
-import { adLabel, adTooltip, channelOf, formatTime } from '../channels';
+import { adLabel, adTooltip, channelOf, formatTime, CHANNELS } from '../channels';
 import ChatWindow from './ChatWindow.jsx';
 import Avatar from './Avatar.jsx';
 
@@ -68,6 +68,9 @@ export default function ChatWorkspace({ agentView = false }) {
   // must not see which Facebook/Instagram/Telegram channel a chat came from.
   const isOwner = user?.role === 'owner';
   const [activeTab, setActiveTab] = useState('all');
+  const [channelFilter, setChannelFilter] = useState(() => {
+    try { return localStorage.getItem('inbox-channel-filter') || 'all'; } catch { return 'all'; }
+  });
   const [conversations, setConversations] = useState([]);
   const [agents, setAgents] = useState([]);
   const [search, setSearch] = useState('');
@@ -128,6 +131,8 @@ export default function ChatWorkspace({ agentView = false }) {
   filterRef.current = activeTabDef;
   const agentFilterRef = useRef(agentFilter);
   agentFilterRef.current = agentFilter;
+  const channelFilterRef = useRef(channelFilter);
+  channelFilterRef.current = channelFilter;
 
   // Does the conversation match the current tab's filter?
   // In My Chats' Unread tab, new assignments (assign_pending) also count as "unread"
@@ -145,6 +150,9 @@ export default function ChatWorkspace({ agentView = false }) {
         return false;
       }
     }
+    // Channel filter (owner only): lock the inbox to one channel when selected.
+    const ch = channelFilterRef.current;
+    if (isOwner && ch !== 'all' && conversation.channel !== ch) return false;
     return true;
   }
 
@@ -195,6 +203,14 @@ export default function ChatWorkspace({ agentView = false }) {
         setActiveId(id);
         setMessages(list);
         setActive(conversation);
+        // When a chat is opened, default the inbox to that chat's channel.
+        if (isOwner && conversation?.channel) {
+          setChannelFilter((prev) => {
+            if (prev === conversation.channel) return prev;
+            try { localStorage.setItem('inbox-channel-filter', conversation.channel); } catch {}
+            return conversation.channel;
+          });
+        }
         // On mobile: when a chat opens, close the list drawer and the notes drawer.
         setMobileInbox(false);
         setMobileNotes(false);
@@ -208,7 +224,7 @@ export default function ChatWorkspace({ agentView = false }) {
         console.error(e);
       }
     },
-    []
+    [isOwner]
   );
 
   const refresh = useCallback(
@@ -223,6 +239,7 @@ export default function ChatWorkspace({ agentView = false }) {
           status: f.status,
           unread: f.unread && !agentView,
           agent: agentFilterRef.current,
+          channel: channelFilterRef.current,
         });
         setConversations((prev) => {
           let next = list;
@@ -274,6 +291,7 @@ export default function ChatWorkspace({ agentView = false }) {
           status: f.status,
           unread: f.unread && !agentView,
           agent: agentFilterRef.current,
+          channel: channelFilterRef.current,
         });
         let filtered = agentView ? list.filter((c) => c.assigned_agent_id === user?.id) : list;
         if (!agentView) {
@@ -281,24 +299,31 @@ export default function ChatWorkspace({ agentView = false }) {
         }
         const sorted = [...filtered].sort((a, b) => (b.last_message_at || 0) - (a.last_message_at || 0));
         if (cancelled) return;
-        setConversations(sorted.filter((c) => matchesTab(c)));
-        // My Chats: no chat opens automatically - until the agent clicks it,
-        // a newly assigned chat stays visible with a red highlight. In the Inbox (admin/owner)
-        // on desktop, the first chat opens automatically; on mobile, only the list
-        // is shown (the chat opens when tapped).
-        if (!agentView && sorted.length && !f.unread && !isMobile) {
-          const snap = await api.conversation(sorted[0].id);
+        const visibleList = sorted.filter((c) => matchesTab(c));
+        setConversations(visibleList);
+        // Keep the currently open chat when it still exists in the filtered list.
+        const currentId = activeIdRef.current;
+        const currentStillVisible = currentId && visibleList.some((c) => c.id === currentId);
+        if (currentStillVisible) {
+          try {
+            const snap = await api.conversation(currentId);
+            if (!cancelled) {
+              setActive(snap.conversation);
+              setMessages((prev) => (messagesSignature(prev) === messagesSignature(snap.messages) ? prev : snap.messages));
+            }
+          } catch {}
+        } else if (!agentView && visibleList.length && !f.unread && !isMobile) {
+          // Inbox desktop: open the first chat when nothing is selected.
+          const snap = await api.conversation(visibleList[0].id);
           if (cancelled) return;
-          setActiveId(sorted[0].id);
+          setActiveId(visibleList[0].id);
           setMessages(snap.messages);
           setActive(snap.conversation);
-          api.markRead(sorted[0].id).catch(() => {});
-        } else if (!agentView) {
-          setActiveId(null);
-          setActive(null);
-          setMessages([]);
+          api.markRead(visibleList[0].id).catch(() => {});
+        } else if (!agentView && !currentStillVisible) {
+          // No valid selection (or mobile) - show the list without forcing a chat open.
+          if (currentId) { setActiveId(null); setActive(null); setMessages([]); }
         }
-      } catch (e) {
         if (!cancelled) setError('Failed to load conversations.');
         console.error(e);
       } finally {
@@ -312,7 +337,7 @@ export default function ChatWorkspace({ agentView = false }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, agentView, agentFilter]);
+  }, [activeTab, agentView, agentFilter, channelFilter]);
 
   // Debounced server-side search. Unlike the old client-only filter this also
   // matches the text of messages inside each chat, not just the contact name.
@@ -324,14 +349,15 @@ export default function ChatWorkspace({ agentView = false }) {
       return undefined;
     }
     let cancelled = false;
-    setSearching(true);
     const timer = setTimeout(async () => {
+    setSearching(true);
       try {
         const f = filterRef.current;
         const { conversations: list } = await api.conversations({
           status: f.status,
           unread: f.unread && !agentView,
           agent: agentView ? String(user?.id) : agentFilterRef.current,
+          channel: channelFilterRef.current,
           q: term,
         });
         if (cancelled) return;
@@ -354,7 +380,7 @@ export default function ChatWorkspace({ agentView = false }) {
     };
     // matchesTab reads the tab/agent refs above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, activeTab, agentFilter, agentView, user?.id, user?.role]);
+  }, [search, activeTab, agentFilter, channelFilter, agentView, user?.id, user?.role]);
 
   useEffect(() => {
     const t = setInterval(() => refresh({ silent: true }), AUTO_REFRESH_MS);
@@ -737,6 +763,45 @@ export default function ChatWorkspace({ agentView = false }) {
               {t.label}
             </button>
           ))}
+          {isOwner && (
+            <>
+              <span className="mx-1 h-4 w-px shrink-0 bg-slate-300" />
+              <button
+                type="button"
+                onClick={() => {
+                  setChannelFilter('all');
+                  try { localStorage.setItem('inbox-channel-filter', 'all'); } catch {}
+                }}
+                className={`whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                  channelFilter === 'all'
+                    ? 'bg-slate-800 text-white shadow-sm'
+                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                }`}
+              >
+                All channels
+              </button>
+              {Object.entries(CHANNELS).map(([key, ch]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setChannelFilter(key);
+                    try { localStorage.setItem('inbox-channel-filter', key); } catch {}
+                  }}
+                  title={`Show only ${ch.label} chats`}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                    channelFilter === key
+                      ? 'text-white shadow-sm'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                  }`}
+                  style={channelFilter === key ? { background: ch.color } : undefined}
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ background: channelFilter === key ? '#fff' : ch.color }} />
+                  {ch.short || ch.label}
+                </button>
+              ))}
+            </>
+          )}
           {/* Agent tabs (admin/owner only): click = that agent's chats,
               clicking the active chip again = the filter is removed.
               Each name shows the count of chats assigned to that agent. */}
