@@ -66,6 +66,38 @@ function ResultBadge({ status }) {
   );
 }
 
+// Export the current send log as a CSV file. Everything comes from the job
+// already in memory - no extra server call and nothing written to the database.
+function downloadJobLog(job, accountName) {
+  if (!job) return;
+  const cell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const started = job.started_at ? new Date(job.started_at * 1000).toLocaleString() : '';
+  const rows = [
+    ['Date', 'Account', 'Number', 'Name', 'Status', 'Detail', 'Message ID', 'Message'],
+    ...(job.results || []).map((item) => [
+      started,
+      accountName || job.connection_name || '',
+      item.number || '',
+      item.name || '',
+      item.status || '',
+      item.error || '',
+      item.message_id || '',
+      job.message_preview || '',
+    ]),
+  ];
+  // BOM makes Excel read Urdu/UTF-8 text correctly.
+  const csv = `\uFEFF${rows.map((row) => row.map(cell).join(',')).join('\r\n')}`;
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  link.download = `wa-send-log-${job.id}-${stamp}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // One named WhatsApp account. It owns its QR card and its own bulk message
 // window; conversations still land in the shared Inbox with its name on them.
 function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
@@ -760,16 +792,26 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                 {job.message_preview ? ` · “${job.message_preview}”` : ''}
               </p>
             </div>
-            {jobRunning ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={cancelSend}
-                disabled={job.status === 'cancelling'}
-                className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                onClick={() => downloadJobLog(job, account.name)}
+                title="Save this send log as a CSV file"
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
               >
-                {job.status === 'cancelling' ? 'Cancelling…' : 'Cancel send'}
+                ⬇ Download log
               </button>
-            ) : null}
+              {jobRunning ? (
+                <button
+                  type="button"
+                  onClick={cancelSend}
+                  disabled={job.status === 'cancelling'}
+                  className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                >
+                  {job.status === 'cancelling' ? 'Cancelling…' : 'Cancel send'}
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="space-y-4 bg-white p-4">

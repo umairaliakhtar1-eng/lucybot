@@ -389,8 +389,9 @@ window.
    Contacts / WhatsApp. Names in the file are kept, duplicates are skipped.
 4. Optional: **Attach image** (JPG / PNG / WEBP, max 16 MB). The same image goes
    to every contact and the message becomes its caption.
-5. **Start bulk send** shows live progress; you can cancel, and copy/reload the
-   numbers that failed.
+5. **Start bulk send** shows live progress; you can cancel, copy/reload the
+   numbers that failed, or **Download log** to save the whole result as a CSV
+   (number, name, status, detail, message id, account and time).
 
 Personalisation:
 
