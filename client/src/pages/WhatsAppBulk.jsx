@@ -66,13 +66,16 @@ function ResultBadge({ status }) {
   );
 }
 
-export default function WhatsAppBulk() {
-  const [status, setStatus] = useState(null);
-  const [limits, setLimits] = useState(null);
-  const [statusErr, setStatusErr] = useState('');
+// One named WhatsApp account. It owns its QR card and its own bulk message
+// window; conversations still land in the shared Inbox with its name on them.
+function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
+  const id = account.id;
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
+  const [busyName, setBusyName] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(account.name);
 
   const [numbers, setNumbers] = useState('');
   const [message, setMessage] = useState('');
@@ -88,38 +91,25 @@ export default function WhatsAppBulk() {
   const fileInputRef = useRef(null);
   const imageInputRef = useRef(null);
   const messageRef = useRef(null);
-  const statusBusyRef = useRef(false);
+
+  useEffect(() => {
+    setNameDraft(account.name);
+  }, [account.name]);
 
   useEffect(() => {
     jobIdRef.current = jobId;
   }, [jobId]);
 
-  const refreshStatus = useCallback(async () => {
-    if (statusBusyRef.current) return;
-    statusBusyRef.current = true;
-    try {
-      const data = await api.waQrStatus();
-      setStatus(data.status);
-      if (data.limits) setLimits(data.limits);
-      setStatusErr('');
-      if (!jobIdRef.current && Array.isArray(data.jobs)) {
-        const running = data.jobs.find(
-          (entry) => entry.status === 'running' || entry.status === 'cancelling'
-        );
-        if (running) setJobId(running.id);
-      }
-    } catch (e) {
-      setStatusErr(e.message || 'Could not read WhatsApp status');
-    } finally {
-      statusBusyRef.current = false;
-    }
-  }, []);
-
+  // After a reload, re-attach to a job that is still running for this account.
   useEffect(() => {
-    refreshStatus();
-    const timer = setInterval(refreshStatus, 3000);
-    return () => clearInterval(timer);
-  }, [refreshStatus]);
+    if (jobIdRef.current) return;
+    const running = (jobs || []).find(
+      (entry) =>
+        entry.connection_id === id &&
+        (entry.status === 'running' || entry.status === 'cancelling')
+    );
+    if (running) setJobId(running.id);
+  }, [jobs, id]);
 
   // Follow a send job until it ends (even after a page reload).
   useEffect(() => {
@@ -138,8 +128,6 @@ export default function WhatsAppBulk() {
       } catch (e) {
         if (!alive) return;
         if (e.status === 404) {
-          // The job is gone (server restarted) - stop polling instead of
-          // retrying forever.
           setJob(null);
           setJobId(null);
           return;
@@ -161,20 +149,19 @@ export default function WhatsAppBulk() {
     setErr('');
     setNotice('');
     try {
-      const { status: next } = await api.waQrConnect();
-      setStatus(next);
+      await api.waQrConnect(id);
+      await onChanged();
     } catch (e) {
       setErr(e.message || 'Could not start WhatsApp');
     } finally {
       setBusy('');
-      refreshStatus();
     }
   }
 
   async function logout() {
     if (
       !window.confirm(
-        'Logout this WhatsApp session? You will have to scan the QR again to send messages.'
+        `Logout "${account.name}"? You will have to scan the QR again to send messages.`
       )
     ) {
       return;
@@ -183,22 +170,57 @@ export default function WhatsAppBulk() {
     setErr('');
     setNotice('');
     try {
-      const { status: next } = await api.waQrLogout();
-      setStatus(next);
+      await api.waQrLogout(id);
       setJob(null);
       setJobId(null);
+      await onChanged();
     } catch (e) {
       setErr(e.message || 'Could not logout');
     } finally {
       setBusy('');
-      refreshStatus();
+    }
+  }
+
+  async function remove() {
+    if (
+      !window.confirm(
+        `Remove the "${account.name}" account? Its saved session will be deleted. Inbox chats stay, but lose the name tag.`
+      )
+    ) {
+      return;
+    }
+    setBusy('remove');
+    try {
+      await api.waQrDeleteAccount(id);
+      await onRemoved();
+    } catch (e) {
+      setErr(e.message || 'Could not remove the account');
+      setBusy('');
+    }
+  }
+
+  async function saveName() {
+    const clean = nameDraft.trim();
+    if (!clean) {
+      setErr('Account name cannot be empty.');
+      return;
+    }
+    setBusyName(true);
+    try {
+      await api.waQrRenameAccount(id, clean);
+      setEditingName(false);
+      await onChanged();
+    } catch (e) {
+      setErr(e.message || 'Could not rename the account');
+    } finally {
+      setBusyName(false);
     }
   }
 
   async function startSend(e) {
     e.preventDefault();
-    if (!status?.connected) {
-      setErr('Connect WhatsApp first (scan the QR).');
+    if (!account.connected) {
+      setErr(`Connect "${account.name}" first (scan its QR).`);
       return;
     }
     setStarting(true);
@@ -211,6 +233,7 @@ export default function WhatsAppBulk() {
       if (resolved.imported && resolved.text !== numbers) setNumbers(resolved.text);
 
       const { job: created } = await api.waQrBulk({
+        connection_id: id,
         numbers: resolved.text,
         message,
         default_country_code: countryCode.replace(/\D/g, ''),
@@ -221,7 +244,7 @@ export default function WhatsAppBulk() {
       setJob(created);
       setJobId(created.id);
       setNotice(`Bulk send started for ${created.total} contact${created.total === 1 ? '' : 's'}.`);
-      refreshStatus();
+      await onChanged();
     } catch (e) {
       setErr(e.message || 'Could not start the bulk send');
     } finally {
@@ -249,7 +272,7 @@ export default function WhatsAppBulk() {
     [numbers]
   );
 
-  const phase = status?.phase || 'disconnected';
+  const phase = account.phase || 'disconnected';
   const meta = PHASE_META[phase] || PHASE_META.disconnected;
   const jobRunning = job && (job.status === 'running' || job.status === 'cancelling');
   const messageLimit = image
@@ -324,8 +347,8 @@ export default function WhatsAppBulk() {
     try {
       const saved = await uploadFile(file);
       setImage({ url: saved.url, name: file.name, size: file.size });
-    } catch (err) {
-      setErr(err.message || 'Image upload nahi ho saki.');
+    } catch (uploadError) {
+      setErr(uploadError.message || 'Image upload nahi ho saki.');
     } finally {
       setImageBusy(false);
     }
@@ -389,16 +412,513 @@ export default function WhatsAppBulk() {
   }
 
   return (
+    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`h-2.5 w-2.5 rounded-full ${meta.dot}`} aria-hidden="true" />
+            {editingName ? (
+              <span className="flex items-center gap-2">
+                <input
+                  aria-label="Account name"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={80}
+                  className="w-56 rounded-lg border border-slate-300 px-2 py-1 text-sm outline-none focus:border-brand"
+                />
+                <button
+                  type="button"
+                  onClick={saveName}
+                  disabled={busyName || !nameDraft.trim()}
+                  className="rounded-lg bg-brand px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {busyName ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNameDraft(account.name);
+                    setEditingName(false);
+                  }}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600"
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <p className="text-sm font-bold text-slate-800">{account.name}</p>
+            )}
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${meta.chip}`}
+            >
+              {meta.label}
+            </span>
+            <span className="text-[10px] text-slate-400">#{account.id}</span>
+          </div>
+          <p className="mt-1 max-w-xl text-xs text-slate-500">{statusText(account)}</p>
+          {phase === 'open' ? (
+            <p className="mt-1 max-w-xl text-xs text-emerald-600">
+              Is account ki chats Inbox me “WhatsApp QR” channel ke neeche show hoti hain — har chat
+              par yehi naam dikhega, aur wahin se reply bhi kar sakte hain.
+            </p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {!editingName ? (
+            <button
+              type="button"
+              onClick={() => setEditingName(true)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
+            >
+              Rename
+            </button>
+          ) : null}
+          {phase === 'open' ? (
+            <button
+              type="button"
+              onClick={logout}
+              disabled={busy === 'logout'}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              {busy === 'logout' ? 'Logging out…' : 'Logout'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={connect}
+              disabled={busy === 'connect' || phase === 'connecting'}
+              className="rounded-lg bg-brand px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-brand/90 disabled:opacity-50"
+            >
+              {busy === 'connect' || phase === 'connecting' ? 'Connecting…' : 'Connect'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={remove}
+            disabled={busy === 'remove'}
+            title="Remove this account"
+            className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+          >
+            {busy === 'remove' ? 'Removing…' : 'Remove'}
+          </button>
+        </div>
+      </div>
+
+      {phase === 'qr' ? (
+        <div className="mt-4 flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4">
+          {account.qr_data_url ? (
+            <img
+              src={account.qr_data_url}
+              alt={`WhatsApp QR code for ${account.name}`}
+              className="h-64 w-64 rounded-lg bg-white p-2 shadow-sm"
+            />
+          ) : (
+            <div className="flex h-64 w-64 items-center justify-center rounded-lg bg-white text-sm text-slate-400">
+              Generating QR…
+            </div>
+          )}
+          <p className="text-center text-xs text-slate-500">
+            QR refresh automatic hota hai. Phone par WhatsApp → Linked devices → Link a device se
+            scan karein.
+          </p>
+        </div>
+      ) : null}
+
+      {err ? (
+        <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {err}
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+          {notice}
+        </div>
+      ) : null}
+
+      <div className="mt-5 border-t border-slate-100 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-slate-800">Bulk message</h2>
+          <p className="text-xs text-slate-400">
+            Max {limits?.max_contacts || 500} contacts · min {limits?.min_delay_seconds || 3}s delay
+          </p>
+        </div>
+
+        <form onSubmit={startSend} className="mt-3 space-y-3">
+          <div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600">
+                Contacts (one per line, comma separated, or import a .vcf)
+              </span>
+              <span className="flex items-center gap-2">
+                <span className="text-xs font-normal text-slate-400">{contactCount} entries</span>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={jobRunning}
+                  className="rounded-lg border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand transition hover:bg-brand-soft disabled:opacity-50"
+                >
+                  Import .vcf
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".vcf,.vcard,text/vcard,text/x-vcard,text/plain"
+                  className="hidden"
+                  onChange={handleVcfFile}
+                />
+              </span>
+            </div>
+            <textarea
+              aria-label="Contacts"
+              value={numbers}
+              onChange={(e) => setNumbers(e.target.value)}
+              rows={6}
+              placeholder={'923001234567\n923451234567\nName 03001234567\n\n…ya .vcf file import karein'}
+              disabled={jobRunning}
+              className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
+            />
+            <span className="mt-1 block text-[10px] text-slate-400">
+              Full number with country code best hai (e.g. +92 300 1234567). Local 0300… numbers ke
+              liye country code neeche dein. Duplicates automatically remove hote hain. Phone /
+              Google Contacts se export ki hui .vcf file bhi import ho sakti hai.
+            </span>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-600">
+                Default country code
+              </span>
+              <input
+                value={countryCode}
+                onChange={(e) => setCountryCode(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
+                placeholder="e.g. 92"
+                inputMode="numeric"
+                disabled={jobRunning}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-600">
+                Delay between messages (seconds)
+              </span>
+              <input
+                type="number"
+                min={limits?.min_delay_seconds || 3}
+                max={limits?.max_delay_seconds || 60}
+                value={delaySeconds}
+                onChange={(e) => setDelaySeconds(e.target.value)}
+                disabled={jobRunning}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
+              />
+            </label>
+          </div>
+
+          <div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600">
+                {image ? 'Caption' : 'Message'}
+              </span>
+              <span className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={insertNameToken}
+                  disabled={jobRunning}
+                  title="Har contact ke sath uska saved naam lag jayega"
+                  className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  + {'{name}'}
+                </button>
+                <span
+                  className={`text-xs font-normal ${
+                    overLimit ? 'font-semibold text-red-600' : 'text-slate-400'
+                  }`}
+                >
+                  {message.length}/{messageLimit}
+                </span>
+              </span>
+            </div>
+            <textarea
+              ref={messageRef}
+              aria-label="Message"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              rows={5}
+              maxLength={messageLimit}
+              placeholder={'Assalam o Alaikum {name}, …'}
+              disabled={jobRunning}
+              className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
+            />
+            <span className="mt-1 block text-[10px] text-slate-400">
+              {'{name}'} likhein to har contact ke sath uska saved naam automatically aa jayega (jaise
+              .vcf se import hua naam). Naam na ho to token khali reh jata hai.
+            </span>
+
+            <div className="mt-2 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 p-2.5">
+              {image ? (
+                <img
+                  src={image.url}
+                  alt="Attachment preview"
+                  className="h-16 w-16 rounded-md border border-slate-200 object-cover"
+                />
+              ) : (
+                <div className="flex h-16 w-16 items-center justify-center rounded-md border border-slate-200 bg-white text-[10px] font-semibold uppercase tracking-wide text-slate-300">
+                  Image
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-slate-700">
+                  {image ? image.name : 'Image attach karein (optional)'}
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  {image
+                    ? `Har contact ko yahi image jayegi. Caption me {name} chalta hai (max ${
+                        limits?.max_caption_chars || 1024
+                      } characters).`
+                    : 'JPG / PNG / WEBP, max 16 MB. Image ke sath caption 1024 characters tak.'}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {image ? (
+                  <button
+                    type="button"
+                    onClick={removeImage}
+                    disabled={jobRunning}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  disabled={jobRunning || imageBusy}
+                  className="rounded-lg border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand transition hover:bg-brand-soft disabled:opacity-50"
+                >
+                  {imageBusy ? 'Uploading…' : image ? 'Change image' : 'Attach image'}
+                </button>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={handleImageFile}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-slate-400">
+              {account.connected
+                ? 'Ready to send.'
+                : 'Pehle is account ko connect karein — form filled rakha ja sakta hai.'}
+            </p>
+            <button
+              type="submit"
+              disabled={
+                !account.connected ||
+                jobRunning ||
+                starting ||
+                imageBusy ||
+                overLimit ||
+                (!message.trim() && !image) ||
+                contactCount === 0
+              }
+              className="rounded-lg bg-gradient-to-br from-brand to-lemon px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {starting ? 'Starting…' : jobRunning ? 'Sending…' : 'Start bulk send'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {job ? (
+        <div className="mt-5 overflow-hidden rounded-xl border border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-800">Send progress</h2>
+                {job.media_type === 'image' && job.media_url ? (
+                  <img
+                    src={job.media_url}
+                    alt="Attached image"
+                    className="h-7 w-7 rounded border border-slate-200 object-cover"
+                  />
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {job.status === 'running'
+                  ? 'Sending…'
+                  : job.status === 'cancelling'
+                    ? 'Cancelling after the current message…'
+                    : job.status === 'cancelled'
+                      ? 'Cancelled'
+                      : job.status === 'failed'
+                        ? 'Stopped with an error'
+                        : 'Finished'}
+                {job.message_preview ? ` · “${job.message_preview}”` : ''}
+              </p>
+            </div>
+            {jobRunning ? (
+              <button
+                type="button"
+                onClick={cancelSend}
+                disabled={job.status === 'cancelling'}
+                className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+              >
+                {job.status === 'cancelling' ? 'Cancelling…' : 'Cancel send'}
+              </button>
+            ) : null}
+          </div>
+
+          <div className="space-y-4 bg-white p-4">
+            <div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    job.failed ? 'bg-amber-500' : 'bg-brand'
+                  }`}
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
+                <span>
+                  {done} / {job.total} processed · {progress}%
+                </span>
+                <span>
+                  <span className="font-semibold text-emerald-600">{job.sent} sent</span>
+                  {' · '}
+                  <span className="font-semibold text-red-600">{job.failed} failed</span>
+                  {' · '}
+                  <span className="font-semibold text-slate-600">{job.pending} pending</span>
+                </span>
+              </div>
+            </div>
+
+            {!jobRunning && failedNumbers.length ? (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={copyFailed}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+                >
+                  Copy failed numbers
+                </button>
+                <button
+                  type="button"
+                  onClick={reuseFailed}
+                  className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand transition hover:bg-brand-soft"
+                >
+                  Load failed into form
+                </button>
+              </div>
+            ) : null}
+
+            <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-100">
+              <table className="w-full text-sm">
+                <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2 text-left font-semibold">Number</th>
+                    <th className="px-3 py-2 text-left font-semibold">Status</th>
+                    <th className="px-3 py-2 text-left font-semibold">Detail</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {jobResults.map((item, index) => (
+                    <tr key={`${item.number}-${index}`}>
+                      <td className="px-3 py-2 align-top">
+                        {item.name ? (
+                          <div className="text-xs font-medium text-slate-700">{item.name}</div>
+                        ) : null}
+                        <div className="whitespace-nowrap font-mono text-xs text-slate-500">
+                          {item.number}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <ResultBadge status={item.status} />
+                      </td>
+                      <td className="px-3 py-2 text-xs text-slate-500">
+                        {item.error || (item.message_id ? `Sent · ${item.message_id}` : '—')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export default function WhatsAppBulk() {
+  const [data, setData] = useState(null);
+  const [limits, setLimits] = useState(null);
+  const [statusErr, setStatusErr] = useState('');
+  const [newName, setNewName] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const refresh = useCallback(async () => {
+    try {
+      const response = await api.waQrStatus();
+      setData(response);
+      if (response.limits) setLimits(response.limits);
+      setStatusErr('');
+    } catch (e) {
+      setStatusErr(e.message || 'Could not read WhatsApp status');
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  async function addAccount(e) {
+    e.preventDefault();
+    const name = newName.trim();
+    if (!name) return;
+    setAdding(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.waQrAddAccount(name);
+      setNewName('');
+      setNotice(`"${name}" add ho gaya. Ab Connect dabayein aur QR scan karein.`);
+      await refresh();
+    } catch (e) {
+      setErr(e.message || 'Could not add the account');
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  const accounts = data?.accounts || [];
+  const jobs = data?.jobs || [];
+  const connectedCount = accounts.filter((account) => account.connected).length;
+
+  return (
     <div className="h-full overflow-y-auto bg-sky-50 p-4 sm:p-6">
       <div className="mx-auto max-w-4xl space-y-5">
         <div>
           <h1 className="bg-gradient-to-br from-brand to-lemon bg-clip-text text-2xl font-bold text-transparent">
-            WhatsApp QR &amp; Bulk Sender
+            Zeus9115 — WhatsApp QR &amp; Bulk Sender
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Link your WhatsApp like WhatsApp Web, then send one message to a pasted list of
-            contacts. Owner-only.
+            Ek se ziada WhatsApp numbers ek hi sath link karein. Har account ka apna QR aur apni
+            message window hogi, aur saari chats Inbox me ek sath dikhengi. Owner-only.
           </p>
+          {accounts.length ? (
+            <p className="mt-1 text-xs text-emerald-600">
+              {accounts.length} account{accounts.length === 1 ? '' : 's'} added · {connectedCount}{' '}
+              connected
+            </p>
+          ) : null}
         </div>
 
         {statusErr ? (
@@ -407,7 +927,9 @@ export default function WhatsAppBulk() {
           </div>
         ) : null}
         {err ? (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{err}</div>
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {err}
+          </div>
         ) : null}
         {notice ? (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
@@ -416,380 +938,49 @@ export default function WhatsAppBulk() {
         ) : null}
 
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className={`h-2.5 w-2.5 rounded-full ${meta.dot}`} aria-hidden="true" />
-                <p className="text-sm font-bold text-slate-800">WhatsApp Web session</p>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${meta.chip}`}
-                >
-                  {meta.label}
-                </span>
-              </div>
-              <p className="mt-1 max-w-xl text-xs text-slate-500">{statusText(status)}</p>
-              {phase === 'open' ? (
-                <p className="mt-1 max-w-xl text-xs text-emerald-600">
-                  Is number par aane wali chats Inbox me “WhatsApp QR” channel ke neeche show hoti hain — wahin se reply bhi kar sakte hain.
-                </p>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {phase === 'open' ? (
-                <button
-                  type="button"
-                  onClick={logout}
-                  disabled={busy === 'logout'}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
-                >
-                  {busy === 'logout' ? 'Logging out…' : 'Logout'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={connect}
-                  disabled={busy === 'connect' || phase === 'connecting'}
-                  className="rounded-lg bg-brand px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-brand/90 disabled:opacity-50"
-                >
-                  {busy === 'connect' || phase === 'connecting' ? 'Connecting…' : 'Connect'}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {phase === 'qr' ? (
-            <div className="mt-4 flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4">
-              {status?.qr_data_url ? (
-                <img
-                  src={status.qr_data_url}
-                  alt="WhatsApp QR code"
-                  className="h-64 w-64 rounded-lg bg-white p-2 shadow-sm"
-                />
-              ) : (
-                <div className="flex h-64 w-64 items-center justify-center rounded-lg bg-white text-sm text-slate-400">
-                  Generating QR…
-                </div>
-              )}
-              <p className="text-center text-xs text-slate-500">
-                QR refresh automatic hota hai. Phone par WhatsApp → Linked devices → Link a device
-                se scan karein.
-              </p>
-            </div>
-          ) : null}
-        </section>
-
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-800">Bulk message</h2>
-            <p className="text-xs text-slate-400">
-              Max {limits?.max_contacts || 500} contacts · min {limits?.min_delay_seconds || 3}s delay
-            </p>
-          </div>
-
-          <form onSubmit={startSend} className="mt-3 space-y-3">
-            <div>
-              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-600">
-                  Contacts (one per line, comma separated, or import a .vcf)
-                </span>
-                <span className="flex items-center gap-2">
-                  <span className="text-xs font-normal text-slate-400">{contactCount} entries</span>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={jobRunning}
-                    className="rounded-lg border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand transition hover:bg-brand-soft disabled:opacity-50"
-                  >
-                    Import .vcf
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".vcf,.vcard,text/vcard,text/x-vcard,text/plain"
-                    className="hidden"
-                    onChange={handleVcfFile}
-                  />
-                </span>
-              </div>
-              <textarea
-                aria-label="Contacts"
-                value={numbers}
-                onChange={(e) => setNumbers(e.target.value)}
-                rows={6}
-                placeholder={'923001234567\n923451234567\nName 03001234567\n\n…ya .vcf file import karein'}
-                disabled={jobRunning}
-                className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
-              />
-              <span className="mt-1 block text-[10px] text-slate-400">
-                Full number with country code best hai (e.g. +92 300 1234567). Local 0300… numbers
-                ke liye country code neeche dein. Duplicates automatically remove hote hain. Phone /
-                Google Contacts se export ki hui .vcf file bhi import ho sakti hai.
-              </span>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-600">
-                  Default country code
-                </span>
-                <input
-                  value={countryCode}
-                  onChange={(e) => setCountryCode(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
-                  placeholder="e.g. 92"
-                  inputMode="numeric"
-                  disabled={jobRunning}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-600">
-                  Delay between messages (seconds)
-                </span>
-                <input
-                  type="number"
-                  min={limits?.min_delay_seconds || 3}
-                  max={limits?.max_delay_seconds || 60}
-                  value={delaySeconds}
-                  onChange={(e) => setDelaySeconds(e.target.value)}
-                  disabled={jobRunning}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
-                />
-              </label>
-            </div>
-
-            <div>
-              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-600">
-                  {image ? 'Caption' : 'Message'}
-                </span>
-                <span className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={insertNameToken}
-                    disabled={jobRunning}
-                    title="Har contact ke sath uska saved naam lag jayega"
-                    className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    + {'{name}'}
-                  </button>
-                  <span
-                    className={`text-xs font-normal ${overLimit ? 'font-semibold text-red-600' : 'text-slate-400'}`}
-                  >
-                    {message.length}/{messageLimit}
-                  </span>
-                </span>
-              </div>
-              <textarea
-                ref={messageRef}
-                aria-label="Message"
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                rows={5}
-                maxLength={messageLimit}
-                placeholder={'Assalam o Alaikum {name}, …'}
-                disabled={jobRunning}
-                className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
-              />
-              <span className="mt-1 block text-[10px] text-slate-400">
-                {'{name}'} likhein to har contact ke sath uska saved naam automatically aa jayega
-                (jaise .vcf se import hua naam). Naam na ho to token khali reh jata hai.
-              </span>
-
-              <div className="mt-2 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 p-2.5">
-                {image ? (
-                  <img
-                    src={image.url}
-                    alt="Attachment preview"
-                    className="h-16 w-16 rounded-md border border-slate-200 object-cover"
-                  />
-                ) : (
-                  <div className="flex h-16 w-16 items-center justify-center rounded-md border border-slate-200 bg-white text-[10px] font-semibold uppercase tracking-wide text-slate-300">
-                    Image
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-slate-700">
-                    {image ? image.name : 'Image attach karein (optional)'}
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    {image
-                      ? `Har contact ko yahi image jayegi. Caption me {name} chalta hai (max ${
-                          limits?.max_caption_chars || 1024
-                        } characters).`
-                      : 'JPG / PNG / WEBP, max 16 MB. Image ke sath caption 1024 characters tak.'}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {image ? (
-                    <button
-                      type="button"
-                      onClick={removeImage}
-                      disabled={jobRunning}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 disabled:opacity-50"
-                    >
-                      Remove
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => imageInputRef.current?.click()}
-                    disabled={jobRunning || imageBusy}
-                    className="rounded-lg border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand transition hover:bg-brand-soft disabled:opacity-50"
-                  >
-                    {imageBusy ? 'Uploading…' : image ? 'Change image' : 'Attach image'}
-                  </button>
-                  <input
-                    ref={imageInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={handleImageFile}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] text-slate-400">
-                {status?.connected
-                  ? 'Ready to send.'
-                  : 'Pehle WhatsApp connect karein — form filled rakha ja sakta hai.'}
-              </p>
-              <button
-                type="submit"
-                disabled={
-                  !status?.connected ||
-                  jobRunning ||
-                  starting ||
-                  imageBusy ||
-                  overLimit ||
-                  (!message.trim() && !image) ||
-                  contactCount === 0
-                }
-                className="rounded-lg bg-gradient-to-br from-brand to-lemon px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {starting ? 'Starting…' : jobRunning ? 'Sending…' : 'Start bulk send'}
-              </button>
-            </div>
+          <h2 className="text-sm font-bold text-slate-800">Add WhatsApp account</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Naam aap khat dete hain — yahi naam Inbox me us account ki chats par dikhega. Har account
+            apne phone se alag QR scan karta hai.
+          </p>
+          <form onSubmit={addAccount} className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              aria-label="New account name"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              maxLength={80}
+              placeholder="e.g. Sales number, Acid pouch, Customer care"
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-brand"
+            />
+            <button
+              type="submit"
+              disabled={adding || !newName.trim()}
+              className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand/90 disabled:opacity-50"
+            >
+              {adding ? 'Adding…' : 'Add account'}
+            </button>
           </form>
         </section>
 
-        {job ? (
-          <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-bold text-slate-800">Send progress</h2>
-                  {job.media_type === 'image' && job.media_url ? (
-                    <img
-                      src={job.media_url}
-                      alt="Attached image"
-                      className="h-7 w-7 rounded border border-slate-200 object-cover"
-                    />
-                  ) : null}
-                </div>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {job.status === 'running'
-                    ? 'Sending…'
-                    : job.status === 'cancelling'
-                      ? 'Cancelling after the current message…'
-                      : job.status === 'cancelled'
-                        ? 'Cancelled'
-                        : job.status === 'failed'
-                          ? 'Stopped with an error'
-                          : 'Finished'}
-                  {job.message_preview ? ` · “${job.message_preview}”` : ''}
-                </p>
-              </div>
-              {jobRunning ? (
-                <button
-                  type="button"
-                  onClick={cancelSend}
-                  disabled={job.status === 'cancelling'}
-                  className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
-                >
-                  {job.status === 'cancelling' ? 'Cancelling…' : 'Cancel send'}
-                </button>
-              ) : null}
-            </div>
-
-            <div className="space-y-4 p-4">
-              <div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      job.failed ? 'bg-amber-500' : 'bg-brand'
-                    }`}
-                    style={{ width: `${progress}%` }}
-                  />
-                </div>
-                <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
-                  <span>
-                    {done} / {job.total} processed · {progress}%
-                  </span>
-                  <span>
-                    <span className="font-semibold text-emerald-600">{job.sent} sent</span>
-                    {' · '}
-                    <span className="font-semibold text-red-600">{job.failed} failed</span>
-                    {' · '}
-                    <span className="font-semibold text-slate-600">{job.pending} pending</span>
-                  </span>
-                </div>
-              </div>
-
-              {!jobRunning && failedNumbers.length ? (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={copyFailed}
-                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
-                  >
-                    Copy failed numbers
-                  </button>
-                  <button
-                    type="button"
-                    onClick={reuseFailed}
-                    className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand transition hover:bg-brand-soft"
-                  >
-                    Load failed into form
-                  </button>
-                </div>
-              ) : null}
-
-              <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-100">
-                <table className="w-full text-sm">
-                  <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-semibold">Number</th>
-                      <th className="px-3 py-2 text-left font-semibold">Status</th>
-                      <th className="px-3 py-2 text-left font-semibold">Detail</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {jobResults.map((item, index) => (
-                      <tr key={`${item.number}-${index}`}>
-                        <td className="px-3 py-2 align-top">
-                          {item.name ? (
-                            <div className="text-xs font-medium text-slate-700">{item.name}</div>
-                          ) : null}
-                          <div className="whitespace-nowrap font-mono text-xs text-slate-500">
-                            {item.number}
-                          </div>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2">
-                          <ResultBadge status={item.status} />
-                        </td>
-                        <td className="px-3 py-2 text-xs text-slate-500">
-                          {item.error || (item.message_id ? `Sent · ${item.message_id}` : '—')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+        {accounts.length ? (
+          accounts.map((account) => (
+            <AccountCard
+              key={account.id}
+              account={account}
+              limits={limits}
+              jobs={jobs}
+              onChanged={refresh}
+              onRemoved={refresh}
+            />
+          ))
+        ) : (
+          <section className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+            <p className="text-sm font-semibold text-slate-700">Abhi koi WhatsApp account nahi hai.</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Upar naam likhkar “Add account” dabayein, phir us card par Connect se QR scan karein.
+            </p>
           </section>
-        ) : null}
+        )}
 
         <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-800">
           <p className="font-semibold">Important</p>
@@ -797,8 +988,7 @@ export default function WhatsAppBulk() {
             This uses your personal WhatsApp via WhatsApp Web. Bulk or unsolicited messages can get
             the number limited or banned. Only message contacts who agreed to receive your messages,
             keep a delay of at least 5–10 seconds, and avoid sending the exact same text to hundreds
-            of unknown numbers. The session is saved in the database and restored after a deploy
-            when R2 snapshots are enabled.
+            of unknown numbers. Har account ka session alag se database me save hota hai.
           </p>
         </section>
       </div>

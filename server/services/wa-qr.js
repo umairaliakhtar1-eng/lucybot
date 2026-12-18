@@ -42,14 +42,20 @@ function loadLib() {
 }
 
 // ------------------------------------------------------------- auth storage
-// Same shape as Baileys' useMultiFileAuthState, but backed by SQLite. The
-// values are AES-256-GCM encrypted (same key as the channel tokens), because
+// Same shape as Baileys' useMultiFileAuthState, but backed by SQLite and scoped
+// to one connection (WhatsApp account). Keys are prefixed with connections.id,
+// so several numbers can stay linked at the same time.
+// The values are AES-256-GCM encrypted (same key as the channel tokens), because
 // the session keys include the WhatsApp identity/private keys and the DB
 // snapshot is uploaded to R2.
-async function useDbAuthState() {
+function authKey(connectionId, key) {
+  return connectionId ? `${connectionId}:${key}` : String(key);
+}
+
+async function useDbAuthState(connectionId) {
   const { initAuthCreds, BufferJSON, proto } = await loadLib();
   const read = (key) => {
-    const row = db.db.prepare('SELECT value FROM wa_qr_auth WHERE key = ?').get(key);
+    const row = db.db.prepare('SELECT value FROM wa_qr_auth WHERE key = ?').get(authKey(connectionId, key));
     if (!row) return null;
     try {
       // Rows written before encryption are plain JSON - fall back to them once.
@@ -63,9 +69,10 @@ async function useDbAuthState() {
   const write = (key, value) => {
     db.db
       .prepare('INSERT OR REPLACE INTO wa_qr_auth (key, value) VALUES (?, ?)')
-      .run(key, encrypt(JSON.stringify(value, BufferJSON.replacer)));
+      .run(authKey(connectionId, key), encrypt(JSON.stringify(value, BufferJSON.replacer)));
   };
-  const remove = (key) => db.db.prepare('DELETE FROM wa_qr_auth WHERE key = ?').run(key);
+  const remove = (key) =>
+    db.db.prepare('DELETE FROM wa_qr_auth WHERE key = ?').run(authKey(connectionId, key));
 
   const creds = read('creds') || initAuthCreds();
 
@@ -108,100 +115,305 @@ async function useDbAuthState() {
   return { state: authState, saveCreds };
 }
 
-function clearAuth() {
+function clearAuth(connectionId) {
   try {
-    db.db.prepare('DELETE FROM wa_qr_auth').run();
+    if (connectionId) {
+      db.db.prepare('DELETE FROM wa_qr_auth WHERE key LIKE ?').run(`${connectionId}:%`);
+    } else {
+      // Only the old unprefixed session - never wipe another account's keys.
+      db.db.prepare("DELETE FROM wa_qr_auth WHERE key NOT LIKE '%:%'").run();
+    }
     dbSnapshot.requestSnapshot();
   } catch {}
 }
 
-function hasSession() {
+function hasSession(connectionId) {
   try {
-    return !!db.db.prepare("SELECT 1 AS ok FROM wa_qr_auth WHERE key = 'creds' LIMIT 1").get();
+    return !!db.db
+      .prepare('SELECT 1 AS ok FROM wa_qr_auth WHERE key = ? LIMIT 1')
+      .get(authKey(connectionId, 'creds'));
   } catch {
     return false;
   }
 }
 
-// ------------------------------------------------------------- connection
-const state = {
-  phase: 'disconnected', // disconnected | connecting | qr | open | logged_out
-  qr: null,
-  qr_data_url: null,
-  me: null,
-  last_error: null,
-  connected_at: null,
-  updated_at: Math.floor(Date.now() / 1000),
-};
+// Older builds kept one unprefixed session. Turn it into the first named
+// account so an existing linked number does not have to scan the QR again.
+let legacyMigrated = false;
+function migrateLegacySession() {
+  if (legacyMigrated) return;
+  legacyMigrated = true;
+  try {
+    const legacy = db.db.prepare("SELECT key, value FROM wa_qr_auth WHERE key NOT LIKE '%:%'").all();
+    if (!legacy.length) return;
+    let row = db.db.prepare('SELECT id FROM connections WHERE channel = ? ORDER BY id LIMIT 1').get(CHANNEL);
+    if (!row) {
+      const created = db.createConnection({
+        channel: CHANNEL,
+        name: 'WhatsApp 1',
+        apiHost: CHANNEL,
+        extra: {},
+        enabled: true,
+      });
+      row = { id: created.id };
+    }
+    const move = db.db.prepare('INSERT OR REPLACE INTO wa_qr_auth (key, value) VALUES (?, ?)');
+    const del = db.db.prepare('DELETE FROM wa_qr_auth WHERE key = ?');
+    // node:sqlite has no db.transaction() helper - use explicit SQL transaction.
+    db.db.exec('BEGIN');
+    try {
+      for (const item of legacy) {
+        move.run(`${row.id}:${item.key}`, item.value);
+        del.run(item.key);
+      }
+      db.db.exec('COMMIT');
+    } catch (err) {
+      db.db.exec('ROLLBACK');
+      throw err;
+    }
+    dbSnapshot.requestSnapshot();
+    console.log(`[wa-qr] moved saved session to account ${row.id}`);
+  } catch (e) {
+    console.warn(`[wa-qr] session migration skipped: ${e.message}`);
+  }
+}
 
-let sock = null;
-let wanted = false;
-let connecting = null;
-let reconnectTimer = null;
-let reconnectAttempts = 0;
-let qrToken = 0;
+// ------------------------------------------------------------- connection
+// One Baileys socket per named connection row. Sessions are kept in a Map
+// keyed by connections.id, so every account has its own QR, socket, session
+// keys and message window at the same time.
+const sessions = new Map();
 
 function nowSec() {
   return Math.floor(Date.now() / 1000);
 }
 
-function emitStatus() {
-  state.updated_at = nowSec();
+function connectionName(id) {
   try {
-    broadcast('wa-qr', getStatus());
+    const row = db.db.prepare('SELECT name FROM connections WHERE id = ?').get(Number(id));
+    return row?.name || `WhatsApp ${id}`;
+  } catch {
+    return `WhatsApp ${id}`;
+  }
+}
+
+function getSession(id) {
+  const cid = Number(id);
+  if (!cid) return null;
+  let session = sessions.get(cid);
+  if (!session) {
+    session = {
+      id: cid,
+      phase: 'disconnected', // disconnected | connecting | qr | open | logged_out
+      qr: null,
+      qr_data_url: null,
+      me: null,
+      last_error: null,
+      connected_at: null,
+      updated_at: nowSec(),
+      sock: null,
+      wanted: false,
+      connecting: null,
+      reconnectTimer: null,
+      reconnectAttempts: 0,
+      qrToken: 0,
+    };
+    sessions.set(cid, session);
+  }
+  return session;
+}
+
+function broadcastAccounts() {
+  try {
+    broadcast('wa-qr', { accounts: listAccounts(), status: getStatus() });
   } catch {}
 }
 
-function setQr(qr) {
-  state.phase = 'qr';
-  state.qr = qr;
-  state.qr_data_url = null;
-  state.last_error = null;
-  const token = ++qrToken;
+function emitStatus(session) {
+  session.updated_at = nowSec();
+  broadcastAccounts();
+}
+
+function setQr(session, qr) {
+  session.phase = 'qr';
+  session.qr = qr;
+  session.qr_data_url = null;
+  session.last_error = null;
+  const token = ++session.qrToken;
   QRCode.toDataURL(qr, { margin: 1, width: 360, errorCorrectionLevel: 'M' })
     .then((url) => {
-      if (token === qrToken && state.qr === qr) {
-        state.qr_data_url = url;
-        emitStatus();
+      if (token === session.qrToken && session.qr === qr) {
+        session.qr_data_url = url;
+        emitStatus(session);
       }
     })
     .catch(() => {});
-  emitStatus();
+  emitStatus(session);
 }
 
-function resetState(phase, error = null) {
-  state.phase = phase;
-  state.qr = null;
-  state.qr_data_url = null;
-  qrToken += 1;
-  state.last_error = error;
-  state.connected_at = null;
-  state.updated_at = nowSec();
+function resetState(session, phase, error = null) {
+  session.phase = phase;
+  session.qr = null;
+  session.qr_data_url = null;
+  session.qrToken += 1;
+  session.last_error = error;
+  session.connected_at = null;
+  session.updated_at = nowSec();
 }
 
-function scheduleReconnect() {
-  if (reconnectTimer || !wanted) return;
-  const delay = Math.min(30000, 3000 * (reconnectAttempts + 1));
-  reconnectAttempts += 1;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    if (wanted && !sock) connect().catch(() => {});
+function scheduleReconnect(session) {
+  if (session.reconnectTimer || !session.wanted) return;
+  const delay = Math.min(30000, 3000 * (session.reconnectAttempts + 1));
+  session.reconnectAttempts += 1;
+  session.reconnectTimer = setTimeout(() => {
+    session.reconnectTimer = null;
+    if (session.wanted && !session.sock) connectSession(session).catch(() => {});
   }, delay);
-  if (reconnectTimer.unref) reconnectTimer.unref();
+  if (session.reconnectTimer.unref) session.reconnectTimer.unref();
 }
 
-async function connect() {
-  if (sock && (state.phase === 'open' || state.phase === 'connecting' || state.phase === 'qr')) {
-    return getStatus();
+// ------------------------------------------------------------- accounts CRUD
+function listQrConnections() {
+  migrateLegacySession();
+  return db.db
+    .prepare('SELECT id, name, enabled FROM connections WHERE channel = ? AND enabled = 1 ORDER BY id')
+    .all(CHANNEL);
+}
+
+function getSessionStatus(session) {
+  session.name = connectionName(session.id);
+  return {
+    connection_id: session.id,
+    connection_name: session.name,
+    phase: session.phase,
+    connected: session.phase === 'open',
+    qr: session.qr,
+    qr_data_url: session.qr_data_url,
+    me: session.me,
+    last_error: session.last_error,
+    connected_at: session.connected_at,
+    updated_at: session.updated_at,
+    has_session: hasSession(session.id),
+    bulk_running: [...jobs.values()].filter(
+      (job) => job.connection_id === session.id && job.status === 'running'
+    ).length,
+  };
+}
+
+function listAccounts() {
+  return listQrConnections().map((row) => ({
+    id: row.id,
+    name: row.name,
+    enabled: !!row.enabled,
+    ...getSessionStatus(getSession(row.id)),
+    name: row.name,
+  }));
+}
+
+function primaryConnectionId() {
+  const rows = listQrConnections();
+  const chosen = rows.find((row) => row.enabled) || rows[0];
+  return chosen ? chosen.id : null;
+}
+
+function primarySession() {
+  const id = primaryConnectionId();
+  return id ? getSession(id) : null;
+}
+
+function createAccount(name) {
+  migrateLegacySession();
+  const clean = String(name || '').trim().slice(0, 80) || `WhatsApp ${Date.now().toString(36)}`;
+  const created = db.createConnection({
+    channel: CHANNEL,
+    name: clean,
+    apiHost: CHANNEL,
+    extra: {},
+    enabled: true,
+  });
+  broadcastAccounts();
+  return { id: created.id, name: clean };
+}
+
+function renameAccount(id, name) {
+  const cid = Number(id);
+  const clean = String(name || '').trim().slice(0, 80);
+  if (!clean) {
+    const err = new Error('Account name is required');
+    err.status = 400;
+    throw err;
   }
-  if (connecting) return connecting;
+  const row = db.db.prepare('SELECT id FROM connections WHERE id = ? AND channel = ?').get(cid, CHANNEL);
+  if (!row) {
+    const err = new Error('WhatsApp account not found');
+    err.status = 404;
+    throw err;
+  }
+  db.updateConnection(cid, { name: clean });
+  const session = getSession(cid);
+  if (session) session.name = clean;
+  broadcastAccounts();
+  return { id: cid, name: clean };
+}
 
-  wanted = true;
-  state.phase = 'connecting';
-  state.last_error = null;
-  emitStatus();
+async function removeAccount(id) {
+  const cid = Number(id);
+  const row = db.db.prepare('SELECT id FROM connections WHERE id = ? AND channel = ?').get(cid, CHANNEL);
+  if (!row) {
+    const err = new Error('WhatsApp account not found');
+    err.status = 404;
+    throw err;
+  }
+  const session = getSession(cid);
+  if (session) await logoutSession(session);
+  clearAuth(cid);
+  try {
+    db.deleteConnection(cid); // chats stay in the inbox, just without the name tag
+  } catch {
+    // If two removed accounts had a chat with the same number, nulling both
+    // connection_id values would break the unique index. Keep the row hidden
+    // (disabled) so the chats and their names survive instead.
+    db.updateConnection(cid, { enabled: false });
+  }
+  sessions.delete(cid);
+  broadcastAccounts();
+  return { ok: true };
+}
 
-  connecting = (async () => {
+// Resolves the account for old endpoints (no id -> first account) and for new
+// per-account endpoints. An explicit name renames the account on first connect.
+function ensureConnection({ id, name } = {}) {
+  migrateLegacySession();
+  if (id) {
+    const row = db.db
+      .prepare('SELECT id, name FROM connections WHERE id = ? AND channel = ?')
+      .get(Number(id), CHANNEL);
+    if (!row) {
+      const err = new Error('WhatsApp account not found');
+      err.status = 404;
+      throw err;
+    }
+    const clean = String(name || '').trim().slice(0, 80);
+    if (clean && clean !== row.name) renameAccount(row.id, clean);
+    return Number(row.id);
+  }
+  const existing = primaryConnectionId();
+  if (existing) return existing;
+  return createAccount(name || 'WhatsApp 1').id;
+}
+
+async function connectSession(session) {
+  if (session.sock && (session.phase === 'open' || session.phase === 'connecting' || session.phase === 'qr')) {
+    return getSessionStatus(session);
+  }
+  if (session.connecting) return session.connecting;
+
+  session.wanted = true;
+  session.phase = 'connecting';
+  session.last_error = null;
+  emitStatus(session);
+
+  session.connecting = (async () => {
     const {
       default: makeWASocket,
       Browsers,
@@ -209,7 +421,7 @@ async function connect() {
       fetchLatestBaileysVersion,
     } = await loadLib();
 
-    const { state: authState, saveCreds } = await useDbAuthState();
+    const { state: authState, saveCreds } = await useDbAuthState(session.id);
 
     let version;
     try {
@@ -221,37 +433,37 @@ async function connect() {
       logger,
       version,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu('Boss Lucy'),
+      browser: Browsers.ubuntu('Zeus9115'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
       generateHighQualityLinkPreview: false,
     });
-    sock = socket;
+    session.sock = socket;
     socket.ev.on('creds.update', saveCreds);
-    socket.ev.on('messages.upsert', onMessagesUpsert);
+    socket.ev.on('messages.upsert', (update) => onMessagesUpsert(session, update));
 
     socket.ev.on('connection.update', (update) => {
-      if (sock !== socket) return;
+      if (session.sock !== socket) return;
       const { connection, lastDisconnect, qr } = update || {};
 
-      if (qr) setQr(qr);
+      if (qr) setQr(session, qr);
 
       if (connection === 'open') {
-        reconnectAttempts = 0;
-        state.phase = 'open';
-        state.qr = null;
-        state.qr_data_url = null;
-        state.last_error = null;
-        state.connected_at = nowSec();
+        session.reconnectAttempts = 0;
+        session.phase = 'open';
+        session.qr = null;
+        session.qr_data_url = null;
+        session.last_error = null;
+        session.connected_at = nowSec();
         const user = socket.user || {};
         const rawId = String(user.id || '');
-        state.me = {
+        session.me = {
           id: rawId || null,
           phone: rawId ? rawId.split('@')[0].split(':')[0] : null,
           name: user.name || user.verifiedName || user.pushName || null,
         };
         dbSnapshot.requestSnapshot();
-        emitStatus();
+        emitStatus(session);
       }
 
       if (connection === 'close') {
@@ -260,90 +472,117 @@ async function connect() {
           code === 401 || (DisconnectReason && code === DisconnectReason.loggedOut);
         const restart =
           code === 515 || (DisconnectReason && code === DisconnectReason.restartRequired);
-        sock = null;
-        state.qr = null;
-        state.qr_data_url = null;
-        qrToken += 1;
+        session.sock = null;
+        session.qr = null;
+        session.qr_data_url = null;
+        session.qrToken += 1;
 
         if (loggedOut) {
-          wanted = false;
-          resetState('logged_out', 'Logged out from WhatsApp. Scan the QR again.');
-          clearAuth();
-          emitStatus();
+          session.wanted = false;
+          resetState(session, 'logged_out', 'Logged out from WhatsApp. Scan the QR again.');
+          clearAuth(session.id);
+          emitStatus(session);
           return;
         }
 
-        if (!wanted) {
-          resetState('disconnected', null);
-          emitStatus();
+        if (!session.wanted) {
+          resetState(session, 'disconnected', null);
+          emitStatus(session);
           return;
         }
 
-        state.phase = 'connecting';
-        state.last_error = lastDisconnect?.error?.message || 'WhatsApp connection closed';
-        state.connected_at = null;
-        emitStatus();
+        session.phase = 'connecting';
+        session.last_error = lastDisconnect?.error?.message || 'WhatsApp connection closed';
+        session.connected_at = null;
+        emitStatus(session);
         if (restart) {
           // Baileys asks for a quick restart right after pairing.
           setTimeout(() => {
-            if (wanted && !sock) connect().catch(() => {});
+            if (session.wanted && !session.sock) connectSession(session).catch(() => {});
           }, 250);
         } else {
-          scheduleReconnect();
+          scheduleReconnect(session);
         }
       }
     });
 
-    return getStatus();
+    return getSessionStatus(session);
   })()
     .catch((err) => {
-      wanted = false;
-      resetState('disconnected', err.message || String(err));
-      emitStatus();
+      session.wanted = false;
+      resetState(session, 'disconnected', err.message || String(err));
+      emitStatus(session);
       throw err;
     })
     .finally(() => {
-      connecting = null;
+      session.connecting = null;
     });
 
-  return connecting;
+  return session.connecting;
 }
 
-async function logout() {
-  wanted = false;
-  reconnectAttempts = 0;
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+// Public helpers used by the API. Without an id they work on the first
+// account, which keeps the old single-account endpoints alive.
+async function connect({ id, name } = {}) {
+  const session = getSession(ensureConnection({ id, name }));
+  return connectSession(session);
+}
+
+async function autoStart() {
+  migrateLegacySession();
+  for (const row of listQrConnections()) {
+    if (!row.enabled || !hasSession(row.id)) continue;
+    connectSession(getSession(row.id)).catch((e) =>
+      console.warn(`[wa-qr] auto-connect failed for account ${row.id}: ${e.message}`)
+    );
   }
-  const old = sock;
-  sock = null;
-  resetState('disconnected', null);
-  emitStatus();
+}
+
+async function logoutSession(session) {
+  session.wanted = false;
+  session.reconnectAttempts = 0;
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer);
+    session.reconnectTimer = null;
+  }
+  const old = session.sock;
+  session.sock = null;
+  resetState(session, 'disconnected', null);
+  emitStatus(session);
   if (old) {
     try {
       await old.logout();
     } catch {}
   }
-  clearAuth();
-  resetState('disconnected', null);
-  emitStatus();
-  return getStatus();
+  clearAuth(session.id);
+  resetState(session, 'disconnected', null);
+  emitStatus(session);
+  return getSessionStatus(session);
 }
 
-function getStatus() {
-  return {
-    phase: state.phase,
-    connected: state.phase === 'open',
-    qr: state.qr,
-    qr_data_url: state.qr_data_url,
-    me: state.me,
-    last_error: state.last_error,
-    connected_at: state.connected_at,
-    updated_at: state.updated_at,
-    has_session: hasSession(),
-    bulk_running: [...jobs.values()].filter((job) => job.status === 'running').length,
-  };
+async function logout({ id } = {}) {
+  const session = id ? getSession(Number(id)) : primarySession();
+  if (!session) return getStatus();
+  return logoutSession(session);
+}
+
+function getStatus(id) {
+  const session = id ? getSession(Number(id)) : primarySession();
+  if (!session) {
+    return {
+      phase: 'disconnected',
+      connected: false,
+      qr: null,
+      qr_data_url: null,
+      me: null,
+      last_error: null,
+      connected_at: null,
+      updated_at: nowSec(),
+      has_session: false,
+      bulk_running: 0,
+    };
+  }
+  return getSessionStatus(session);
 }
 
 // ------------------------------------------------------------- bulk sending
@@ -513,7 +752,7 @@ async function downloadIncomingMedia(msg, media) {
   }
 }
 
-async function handleIncomingMessage(msg) {
+async function handleIncomingMessage(msg, session) {
   const key = msg?.key || {};
   if (key.fromMe) return;
   const jid = inboundJid(key);
@@ -538,7 +777,7 @@ async function handleIncomingMessage(msg) {
     channel: CHANNEL,
     externalId,
     contactName: pushName || (phone ? `+${phone}` : 'WhatsApp contact'),
-    connectionId: null,
+    connectionId: session ? session.id : null,
   });
 
   // A reconnect can replay recent messages - store every id only once.
@@ -576,14 +815,16 @@ async function handleIncomingMessage(msg) {
 
   const full = db.getConversation(conversation.id);
   broadcast('message', { conversation: full, message: record });
-  console.log(`[wa-qr] <- ${pushName || externalId}: ${media ? `[${type}]` : body.slice(0, 80)}`);
+  console.log(`[wa-qr] [${session?.name || 'WhatsApp'}] <- ${pushName || externalId}: ${
+    media ? `[${type}]` : body.slice(0, 80)
+  }`);
 }
 
-function onMessagesUpsert(update) {
+function onMessagesUpsert(session, update) {
   const { messages, type } = update || {};
   if (type !== 'notify' || !Array.isArray(messages)) return;
   for (const message of messages) {
-    handleIncomingMessage(message).catch((e) =>
+    handleIncomingMessage(message, session).catch((e) =>
       console.warn(`[wa-qr] inbound fail: ${e.message}`)
     );
   }
@@ -626,11 +867,12 @@ async function attachmentContent(attachment, caption) {
   return { document: buffer, mimetype: mime, fileName: name, caption: caption || undefined };
 }
 
-async function sendText(to, text, attachment) {
-  if (state.phase !== 'open' || !sock) {
+async function sendText(to, text, attachment, connectionId) {
+  const session = connectionId ? getSession(Number(connectionId)) : primarySession();
+  if (!session || session.phase !== 'open' || !session.sock) {
     return {
       ok: false,
-      error: 'WhatsApp QR is not connected. Open "WhatsApp QR / Bulk" and scan the QR.',
+      error: `WhatsApp account "${session?.name || 'QR'}" is not connected. Open "WhatsApp QR / Bulk" and scan its QR.`,
     };
   }
 
@@ -647,7 +889,7 @@ async function sendText(to, text, attachment) {
   try {
     if (jid.endsWith('@s.whatsapp.net')) {
       const number = jid.split('@')[0];
-      const found = await sock.onWhatsApp(number);
+      const found = await session.sock.onWhatsApp(number);
       const match = Array.isArray(found) ? found.find((entry) => entry && entry.exists) : null;
       if (!match) return { ok: false, error: 'This number is not on WhatsApp' };
       if (match.jid) jid = match.jid;
@@ -659,16 +901,11 @@ async function sendText(to, text, attachment) {
     if (!content) return { ok: false, error: 'Could not read the attachment' };
     if (!content.text && !attachment?.url) return { ok: false, error: 'Message is empty' };
 
-    const sent = await sock.sendMessage(jid, content);
+    const sent = await session.sock.sendMessage(jid, content);
     return { ok: true, data: { message_id: sent?.key?.id || null } };
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   }
-}
-
-function autoStart() {
-  if (!hasSession()) return;
-  connect().catch((e) => console.warn(`[wa-qr] auto-connect failed: ${e.message}`));
 }
 
 function jitter(ms) {
@@ -723,6 +960,8 @@ function jobSummary(job) {
     media_type: job.media_type || null,
     media_url: job.media_url || null,
     delay_ms: job.delay_ms,
+    connection_id: job.connection_id || null,
+    connection_name: job.connection_name || null,
     created_at: job.created_at,
     started_at: job.started_at,
     finished_at: job.finished_at,
@@ -805,16 +1044,30 @@ async function loadBulkImage(url, mediaType) {
   };
 }
 
-async function startBulk({ numbers, message, defaultCountryCode, delaySeconds, mediaUrl, mediaType } = {}) {
-  if (state.phase !== 'open' || !sock) {
-    const error = 'WhatsApp is not connected. Scan the QR first.';
-    const err = new Error(error);
+async function startBulk({
+  connectionId,
+  numbers,
+  message,
+  defaultCountryCode,
+  delaySeconds,
+  mediaUrl,
+  mediaType,
+} = {}) {
+  const session = connectionId ? getSession(Number(connectionId)) : primarySession();
+  if (session) session.name = connectionName(session.id);
+  if (!session || session.phase !== 'open' || !session.sock) {
+    const err = new Error(
+      `WhatsApp "${session?.name || 'QR'}" is not connected. Scan its QR first.`
+    );
     err.status = 409;
     throw err;
   }
-  const running = [...jobs.values()].find((job) => job.status === 'running');
+  // One send at a time per account - different accounts may send in parallel.
+  const running = [...jobs.values()].find(
+    (job) => job.connection_id === session.id && job.status === 'running'
+  );
   if (running) {
-    const err = new Error('A bulk send is already running. Wait for it to finish or cancel it.');
+    const err = new Error('A bulk send is already running for this account. Wait or cancel it.');
     err.status = 409;
     throw err;
   }
@@ -897,20 +1150,22 @@ async function startBulk({ numbers, message, defaultCountryCode, delaySeconds, m
     media_type: image ? 'image' : null,
     media_url: image ? image.url : null,
     delay_ms: delayMs,
+    connection_id: session.id,
+    connection_name: session.name,
     created_at: nowSec(),
     started_at: nowSec(),
     finished_at: null,
     cancel_requested: false,
   };
   jobs.set(job.id, job);
-  emitStatus();
+  emitStatus(session);
 
   (async () => {
     for (const item of job.results) {
       if (job.cancel_requested) break;
       if (item.status !== 'pending') continue;
 
-      if (state.phase !== 'open' || !sock) {
+      if (session.phase !== 'open' || !session.sock) {
         item.status = 'failed';
         item.error = 'WhatsApp disconnected during the send';
         job.failed += 1;
@@ -919,7 +1174,7 @@ async function startBulk({ numbers, message, defaultCountryCode, delaySeconds, m
       }
 
       try {
-        const found = await sock.onWhatsApp(item.number);
+        const found = await session.sock.onWhatsApp(item.number);
         const match = Array.isArray(found) ? found.find((entry) => entry && entry.exists) : null;
         if (!match) throw new Error('This number is not on WhatsApp');
         const jid = match.jid || `${item.number}@s.whatsapp.net`;
@@ -934,7 +1189,7 @@ async function startBulk({ numbers, message, defaultCountryCode, delaySeconds, m
               ...(caption ? { caption } : {}),
             }
           : { text: caption };
-        const sent = await sock.sendMessage(jid, content);
+        const sent = await session.sock.sendMessage(jid, content);
         item.status = 'sent';
         item.message_id = sent?.key?.id || null;
         job.sent += 1;
@@ -952,12 +1207,12 @@ async function startBulk({ numbers, message, defaultCountryCode, delaySeconds, m
 
     job.status = job.cancel_requested ? 'cancelled' : 'done';
     job.finished_at = nowSec();
-    emitStatus();
+    emitStatus(session);
   })().catch((e) => {
     job.status = 'failed';
     job.last_error = String(e?.message || e);
     job.finished_at = nowSec();
-    emitStatus();
+    emitStatus(session);
   });
 
   return jobSummary(job);
@@ -989,7 +1244,12 @@ function cancelJob(id) {
 module.exports = {
   connect,
   logout,
+  autoStart,
   getStatus,
+  listAccounts,
+  createAccount,
+  renameAccount,
+  removeAccount,
   startBulk,
   getJob,
   listJobs,

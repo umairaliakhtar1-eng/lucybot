@@ -478,8 +478,8 @@ export default function ChatWindow({
   if (!active) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center bg-[#f0f2f5] px-6 text-center">
-        <img src="/wolf-logo.png" alt="Boss Lucy" className="mb-6 h-56 w-56 max-w-[70vw] rounded-3xl object-contain opacity-95 shadow-md sm:h-72 sm:w-72 lg:h-96 lg:w-96" />
-        <h2 className="text-2xl font-semibold text-slate-700">Boss Lucy</h2>
+        <img src="/wolf-logo.png" alt="Zeus9115" className="mb-6 h-56 w-56 max-w-[70vw] rounded-3xl object-contain opacity-95 shadow-md sm:h-72 sm:w-72 lg:h-96 lg:w-96" />
+        <h2 className="text-2xl font-semibold text-slate-700">Zeus9115</h2>
         <p className="mt-2 max-w-sm text-sm text-slate-500">Select a conversation from the inbox to start messaging.</p>
       </div>
     );
@@ -722,6 +722,11 @@ export default function ChatWindow({
               <p className="truncate text-[15px] font-semibold text-slate-800">{active.contact_name}</p>
               <p className="truncate text-xs text-slate-500">
                 {isOwner && <span style={{ color: channel.color }}>{channel.label}</span>}
+                {isOwner && active.connection_name ? (
+                  <span className="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700" title="WhatsApp account">
+                    {active.connection_name}
+                  </span>
+                ) : null}
                 {isOwner && active.channel === 'telegram' && active.telegram_username ? ` · @${active.telegram_username}` : ''}
                 {isOwner && active.channel === 'telegram' && !active.telegram_username && active.telegram_user_id ? ` · ID ${active.telegram_user_id}` : ''}
                 {isOwner && active.channel === 'telegram' && active.telegram_phone ? ` · ${active.telegram_phone}` : ''}

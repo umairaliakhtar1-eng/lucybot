@@ -931,6 +931,15 @@ export default function ChatWorkspace({ agentView = false }) {
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
                       <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: ch.color }} />{ch.short || ch.label}</span>
+                      {c.connection_name ? (
+                        <span
+                          className="inline-flex max-w-[9rem] items-center gap-1 truncate rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-700"
+                          title={`Account: ${c.connection_name}`}
+                        >
+                          <span aria-hidden="true">🔗</span>
+                          <span className="truncate">{c.connection_name}</span>
+                        </span>
+                      ) : null}
                       {isOwner && adLabel(c) ? (
                         <span
                           className="inline-flex max-w-[9rem] items-center gap-1 truncate rounded bg-violet-100 px-1.5 py-0.5 font-semibold text-violet-700"

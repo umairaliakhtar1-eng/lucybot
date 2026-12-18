@@ -102,9 +102,22 @@ export const api = {
   },
 
   waQrStatus: () => request('/wa-qr/status'),
-  waQrConnect: () => request('/wa-qr/connect', { method: 'POST' }),
-  waQrLogout: () => request('/wa-qr/logout', { method: 'POST' }),
-  waQrBulk: (payload) => request('/wa-qr/bulk', { method: 'POST', body: payload }),
+  waQrAccounts: () => request('/wa-qr/accounts'),
+  waQrAddAccount: (name) => request('/wa-qr/accounts', { method: 'POST', body: { name } }),
+  waQrRenameAccount: (id, name) => request(`/wa-qr/accounts/${id}`, { method: 'PATCH', body: { name } }),
+  waQrDeleteAccount: (id) => request(`/wa-qr/accounts/${id}`, { method: 'DELETE' }),
+  waQrConnect: (id, name) =>
+    request(id ? `/wa-qr/accounts/${id}/connect` : '/wa-qr/connect', {
+      method: 'POST',
+      body: name ? { name } : undefined,
+    }),
+  waQrLogout: (id) =>
+    request(id ? `/wa-qr/accounts/${id}/logout` : '/wa-qr/logout', { method: 'POST' }),
+  waQrBulk: (payload) =>
+    request(payload?.connection_id ? `/wa-qr/accounts/${payload.connection_id}/bulk` : '/wa-qr/bulk', {
+      method: 'POST',
+      body: payload,
+    }),
   waQrJob: (id) => request(`/wa-qr/bulk/${id}`),
   waQrCancel: (id) => request(`/wa-qr/bulk/${id}/cancel`, { method: 'POST' }),
   conversation: (id) => request(`/conversations/${id}`),

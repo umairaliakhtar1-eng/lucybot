@@ -322,7 +322,8 @@ function dispatchSend(channelOrConversation, externalId, text, attachment) {
       // Personal number linked through WhatsApp Web (QR). Required lazily so
       // the Meta/Telegram senders stay independent of the Baileys module.
       const waQr = require('./wa-qr');
-      return waQr.sendText(externalId, text, attachment);
+      // Reply through the exact WhatsApp number this chat belongs to.
+      return waQr.sendText(externalId, text, attachment, connectionId);
     }
     default:
       return Promise.resolve({ ok: false, error: `Unknown channel: ${channel}` });

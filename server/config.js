@@ -56,7 +56,7 @@ const config = {
   // Owner is the top-level account - only owner can create/promote/demote admins.
   ownerEmail: process.env.OWNER_EMAIL || 'Lucy@zeus.com',
   ownerPassword: process.env.OWNER_PASSWORD || 'Zeus-9115',
-  ownerName: process.env.OWNER_NAME || 'Boss Lucy',
+  ownerName: process.env.OWNER_NAME || 'Zeus9115',
 
   dbFile: process.env.DB_FILE
     ? (path.isAbsolute(process.env.DB_FILE)

@@ -817,22 +817,103 @@ const WA_QR_LIMITS = {
 };
 
 router.get('/wa-qr/status', requireAuth, requireOwner, (_req, res) => {
-  res.json({ status: waQr.getStatus(), jobs: waQr.listJobs(), limits: WA_QR_LIMITS });
+  res.json({
+    status: waQr.getStatus(),
+    accounts: waQr.listAccounts(),
+    jobs: waQr.listJobs(),
+    limits: WA_QR_LIMITS,
+  });
 });
 
-router.post('/wa-qr/connect', requireAuth, requireOwner, async (_req, res) => {
+// Several WhatsApp numbers can be linked at the same time. Each one is a
+// named connection row with its own QR, socket and session keys.
+router.get('/wa-qr/accounts', requireAuth, requireOwner, (_req, res) => {
+  res.json({ accounts: waQr.listAccounts() });
+});
+
+router.post('/wa-qr/accounts', requireAuth, requireOwner, async (req, res) => {
   try {
-    res.json({ status: await waQr.connect() });
+    const account = waQr.createAccount((req.body || {}).name);
+    broadcast('connections', {});
+    res.status(201).json({ account });
   } catch (e) {
-    res.status(500).json({ error: e.message || 'Could not start WhatsApp' });
+    res.status(e.status || 400).json({ error: e.message || 'Could not add account' });
   }
 });
 
-router.post('/wa-qr/logout', requireAuth, requireOwner, async (_req, res) => {
+router.patch('/wa-qr/accounts/:id', requireAuth, requireOwner, async (req, res) => {
   try {
-    res.json({ status: await waQr.logout() });
+    const account = waQr.renameAccount(req.params.id, (req.body || {}).name);
+    broadcast('connections', {});
+    res.json({ account });
   } catch (e) {
-    res.status(500).json({ error: e.message || 'Could not logout' });
+    res.status(e.status || 400).json({ error: e.message || 'Could not rename account' });
+  }
+});
+
+router.delete('/wa-qr/accounts/:id', requireAuth, requireOwner, async (req, res) => {
+  try {
+    await waQr.removeAccount(req.params.id);
+    broadcast('connections', {});
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message || 'Could not remove account' });
+  }
+});
+
+router.post('/wa-qr/accounts/:id/connect', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const status = await waQr.connect({ id: req.params.id, name: (req.body || {}).name });
+    res.json({ status });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message || 'Could not start WhatsApp' });
+  }
+});
+
+router.post('/wa-qr/accounts/:id/logout', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const status = await waQr.logout({ id: req.params.id });
+    res.json({ status });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message || 'Could not logout' });
+  }
+});
+
+router.post('/wa-qr/accounts/:id/bulk', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const job = await waQr.startBulk({
+      connectionId: req.params.id,
+      numbers: body.numbers ?? body.contacts,
+      message: body.message,
+      defaultCountryCode: body.default_country_code,
+      delaySeconds: body.delay_seconds,
+      mediaUrl: body.media_url,
+      mediaType: body.media_type,
+    });
+    res.status(202).json({ job });
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message || 'Could not start the bulk send' });
+  }
+});
+
+// Legacy single-account endpoints: keep old clients working by using the
+// first WhatsApp QR account.
+router.post('/wa-qr/connect', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json({ status: await waQr.connect({ id: body.connection_id || body.account_id, name: body.name }) });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message || 'Could not start WhatsApp' });
+  }
+});
+
+router.post('/wa-qr/logout', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json({ status: await waQr.logout({ id: body.connection_id || body.account_id }) });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message || 'Could not logout' });
   }
 });
 
@@ -840,6 +921,7 @@ router.post('/wa-qr/bulk', requireAuth, requireOwner, async (req, res) => {
   try {
     const body = req.body || {};
     const job = await waQr.startBulk({
+      connectionId: body.connection_id || body.account_id,
       numbers: body.numbers ?? body.contacts,
       message: body.message,
       defaultCountryCode: body.default_country_code,

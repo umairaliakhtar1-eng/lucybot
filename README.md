@@ -1,4 +1,4 @@
-# Boss Lucy — Facebook Messenger + Instagram + WhatsApp + Telegram in one inbox
+# Zeus9115 — Facebook Messenger + Instagram + WhatsApp + Telegram in one inbox
 
 One dashboard where Facebook Page, Instagram DM, WhatsApp, and Telegram messages arrive, and your agents reply from one place. Facebook, Instagram, and WhatsApp use Meta (one Meta app + webhook URL), while Telegram uses its own bot token + webhook.
 
@@ -373,11 +373,15 @@ arrived on each channel every day.
 
 This is a **separate personal-number channel** next to the official WhatsApp Cloud
 API connection. It links your own WhatsApp like WhatsApp Web does, and then sends
-one message to a pasted list of contacts.
+one message to a pasted list of contacts. **Several numbers can stay linked at the
+same time** — every one is a named account with its own QR and its own bulk message
+window.
 
-1. Menu → **WhatsApp QR / Bulk** → **Connect**.
-2. Phone: WhatsApp → **Settings → Linked devices → Link a device** → scan the QR
-   (the QR refreshes automatically).
+1. Menu → **WhatsApp QR / Bulk** → type a name (e.g. `Sales`, `Support`) → **Add account**.
+   The name you choose is the one shown on that account's chats in the Inbox.
+2. On its card press **Connect**. Phone: WhatsApp → **Settings → Linked devices →
+   Link a device** → scan the QR (it refreshes automatically). Repeat with another
+   name to add a second number; each card connects independently.
 3. Paste contacts (one per line or comma separated, e.g. `+92 300 1234567` or
    `Name 03001234567`), optionally set a **default country code** for local
    `0300…` numbers, type the message and choose the delay. Instead of pasting,
@@ -398,11 +402,12 @@ Personalisation:
 
 Inbox:
 
-- Incoming messages on the linked personal number appear in the normal **Inbox**
-  under the **WhatsApp QR** channel (text, images, stickers, video, audio,
-  documents). Reply from the chat box like any other channel and the answer goes
-  out over WhatsApp Web. The channel only appears after the first message; it is
-  not a credentials-based connection on the Channels page.
+- Incoming messages from **every linked number** appear together in the normal
+  **Inbox** under the **WhatsApp QR** channel (text, images, stickers, video,
+  audio, documents). Each chat carries a green tag with the account name you
+  added, and replies go out through that same number. The channel only appears
+  after the first message; it is not a credentials-based connection on the
+  Channels page.
 
 Limits and safety:
 
@@ -410,11 +415,13 @@ Limits and safety:
   message up to **4096** characters, or **1024** characters when an image is
   attached (WhatsApp's caption limit). Invalid numbers are reported, duplicates are
   removed.
-- One send runs at a time; progress survives a page reload and a server restart
-  only keeps the final summary in memory.
-- Session keys are stored **encrypted** in SQLite (`wa_qr_auth`), so the R2
-  snapshot restores the linked device after a deploy and the QR does not have to
-  be scanned again. If `JWT_SECRET` changes, scan the QR again.
+- One send runs at a time **per account**; different accounts can send in
+  parallel. Progress survives a page reload; a server restart only keeps the
+  final summary in memory.
+- Session keys are stored **encrypted** in SQLite (`wa_qr_auth`), prefixed by the
+  account id, so each number stays linked separately and the R2 snapshot restores
+  them after a deploy. Saved accounts reconnect automatically on restart. If
+  `JWT_SECRET` changes, scan the QR again for every account.
 - Bulk/unsolicited messages can get a personal number **limited or banned**. Only
   message people who agreed, keep a 5–10 s delay, and avoid identical text to
   hundreds of unknown numbers.
@@ -430,10 +437,17 @@ Limits and safety:
 | POST | `/api/auth/login` | agent login → JWT |
 | GET | `/api/conversations?channel=&status=` | inbox list |
 | GET | `/api/reports/daily-clients?days=14&tz_offset=300&format=csv` | daily new clients per channel (owner) |
-| GET | `/api/wa-qr/status` | WhatsApp Web session + recent send jobs (owner) |
-| POST | `/api/wa-qr/connect` | start the session, get a QR (owner) |
-| POST | `/api/wa-qr/logout` | unlink the WhatsApp device (owner) |
-| POST | `/api/wa-qr/bulk` | start a bulk send (owner): `{ numbers, message, default_country_code, delay_seconds, media_url?, media_type? }` |
+| GET | `/api/wa-qr/status` | all account statuses + recent send jobs (owner) |
+| GET | `/api/wa-qr/accounts` | list named WhatsApp QR accounts (owner) |
+| POST | `/api/wa-qr/accounts` | add account: `{ name }` (owner) |
+| PATCH | `/api/wa-qr/accounts/:id` | rename account: `{ name }` (owner) |
+| DELETE | `/api/wa-qr/accounts/:id` | remove account + its session (owner) |
+| POST | `/api/wa-qr/accounts/:id/connect` | get that account's QR (owner) |
+| POST | `/api/wa-qr/accounts/:id/logout` | unlink that device (owner) |
+| POST | `/api/wa-qr/accounts/:id/bulk` | bulk send from that account (owner) |
+| POST | `/api/wa-qr/connect` | legacy: connect the first account (owner) |
+| POST | `/api/wa-qr/logout` | legacy: logout the first account (owner) |
+| POST | `/api/wa-qr/bulk` | legacy bulk send: `{ connection_id?, numbers, message, default_country_code, delay_seconds, media_url?, media_type? }` (owner) |
 | GET | `/api/wa-qr/bulk/:id` | send progress per contact (owner) |
 | POST | `/api/wa-qr/bulk/:id/cancel` | cancel a running send (owner) |
 | GET | `/api/conversations/:id` | thread |

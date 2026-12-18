@@ -204,9 +204,15 @@ async function main() {
   }
 
   app.listen(config.port, () => {
-    console.log(`[server] Boss Lucy inbox running on http://localhost:${config.port}`);
+    console.log(`[server] Zeus9115 inbox running on http://localhost:${config.port}`);
     console.log(`[server] Webhook URL:   http://<your-public-host>/webhook`);
     printStatus();
+    // Bring every saved WhatsApp QR account back online after a restart.
+    try {
+      require('./services/wa-qr').autoStart();
+    } catch (e) {
+      console.warn(`[wa-qr] auto-start skipped: ${e.message}`);
+    }
   });
 
   // Keep working even without .env (on deploy), after config has loaded
