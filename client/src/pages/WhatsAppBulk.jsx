@@ -114,8 +114,9 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
   const [image, setImage] = useState(null);
   const [imageBusy, setImageBusy] = useState(false);
   const [countryCode, setCountryCode] = useState('');
-  const [delaySeconds, setDelaySeconds] = useState(7);
+  const [delaySeconds, setDelaySeconds] = useState(18);
   const [starting, setStarting] = useState(false);
+  const delayTouched = useRef(false);
 
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(null);
@@ -128,6 +129,13 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
     setNameDraft(account.name);
   }, [account.name]);
 
+  // Server-side default wins until the user picks a delay themselves.
+  useEffect(() => {
+    if (!delayTouched.current && limits?.default_delay_seconds) {
+      setDelaySeconds(Math.round(limits.default_delay_seconds));
+    }
+  }, [limits]);
+
   useEffect(() => {
     jobIdRef.current = jobId;
   }, [jobId]);
@@ -138,7 +146,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
     const running = (jobs || []).find(
       (entry) =>
         entry.connection_id === id &&
-        (entry.status === 'running' || entry.status === 'cancelling')
+        ['running', 'paused', 'cancelling'].includes(entry.status)
     );
     if (running) setJobId(running.id);
   }, [jobs, id]);
@@ -154,7 +162,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
         const { job: data } = await api.waQrJob(jobId);
         if (!alive) return;
         setJob(data);
-        if (data.status === 'running' || data.status === 'cancelling') {
+        if (['running', 'paused', 'cancelling'].includes(data.status)) {
           timer = setTimeout(tick, 1500);
         }
       } catch (e) {
@@ -269,7 +277,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
         numbers: resolved.text,
         message,
         default_country_code: countryCode.replace(/\D/g, ''),
-        delay_seconds: Number(delaySeconds) || limits?.default_delay_seconds || 7,
+        delay_seconds: Number(delaySeconds) || Math.round(limits?.default_delay_seconds || 18),
         media_url: image?.url,
         media_type: image ? 'image' : undefined,
       });
@@ -290,8 +298,34 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
     try {
       const { job: next } = await api.waQrCancel(jobId);
       setJob((current) => (current ? { ...current, ...next } : current));
+      await onChanged();
     } catch (e) {
       setErr(e.message || 'Could not cancel');
+    }
+  }
+
+  async function pauseSend() {
+    if (!jobId) return;
+    setErr('');
+    try {
+      const { job: next } = await api.waQrPause(jobId);
+      setJob((current) => (current ? { ...current, ...next } : current));
+      setNotice('Send pause ho gaya. Baaki contacts safe hain — Resume se jari rakhlein.');
+    } catch (e) {
+      setErr(e.message || 'Could not pause');
+    }
+  }
+
+  async function resumeSend() {
+    if (!jobId) return;
+    setErr('');
+    try {
+      const { job: next } = await api.waQrResume(jobId);
+      setJob((current) => (current ? { ...current, ...next } : current));
+      setNotice('Send dobara shuru ho gaya.');
+    } catch (e) {
+      setErr(e.message || 'Could not resume');
+      if (e.status === 429) await onChanged();
     }
   }
 
@@ -306,7 +340,55 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
 
   const phase = account.phase || 'disconnected';
   const meta = PHASE_META[phase] || PHASE_META.disconnected;
-  const jobRunning = job && (job.status === 'running' || job.status === 'cancelling');
+  const jobStatus = job?.status || '';
+  const jobRunning = jobStatus === 'running' || jobStatus === 'cancelling';
+  const jobActive = jobRunning || jobStatus === 'paused';
+
+  const quota = account.quota || null;
+  const remainingToday = quota ? Math.max(0, quota.day_limit - quota.day_used) : null;
+  const cooldownLeft = quota?.cooldown_until
+    ? Math.max(0, quota.cooldown_until - Math.floor(Date.now() / 1000))
+    : 0;
+  const quotaHourFull = Boolean(quota && quota.hour_used >= quota.hour_limit);
+  const quotaBlocked = Boolean(
+    quota && (remainingToday <= 0 || cooldownLeft > 0 || quotaHourFull)
+  );
+  const quotaReason = cooldownLeft > 0
+    ? `Is account ko ${Math.ceil(cooldownLeft / 60)} min rest chahiye.`
+    : quotaHourFull
+      ? 'Hourly limit pura ho gaya — aghle ghante try karein.'
+      : quotaBlocked
+        ? 'Aaj ka daily limit pura ho gaya — kal dobara try karein.'
+        : '';
+
+  const minDelay = Math.round(limits?.min_delay_seconds || 10);
+  const maxDelay = Math.round(limits?.max_delay_seconds || 120);
+  const defaultDelay = Math.round(limits?.default_delay_seconds || 18);
+  const breakEvery = Math.round(limits?.break_every || 20);
+  const breakSeconds = Math.round((limits?.break_ms || 150000) / 1000);
+  const warmupSeconds = Math.round((limits?.warmup_delay_ms || 25000) / 1000);
+  const chosenDelay = Number(delaySeconds) || defaultDelay;
+  const effectiveDelay = quota?.warmup ? Math.max(chosenDelay, warmupSeconds) : chosenDelay;
+  const estimatedSeconds =
+    contactCount > 0
+      ? contactCount * effectiveDelay + Math.floor((contactCount - 1) / breakEvery) * breakSeconds
+      : 0;
+  const etaText =
+    estimatedSeconds >= 60
+      ? `≈ ${Math.round(estimatedSeconds / 60)} min`
+      : `≈ ${estimatedSeconds}s`;
+
+  // Gentle nudges, not hard blocks: repeated text and links are the two things
+  // most likely to make a personal number look automated.
+  const repeatedText = useMemo(() => {
+    if (!message.trim()) return false;
+    const preview = message.trim().slice(0, 140);
+    return (jobs || []).some(
+      (entry) => entry.connection_id === id && entry.message_preview === preview
+    );
+  }, [message, jobs, id]);
+  const linkInMessage = /(https?:\/\/|www\.)/i.test(message);
+
   const messageLimit = image
     ? limits?.max_caption_chars || 1024
     : limits?.max_message_chars || 4096;
@@ -571,9 +653,51 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-slate-800">Bulk message</h2>
           <p className="text-xs text-slate-400">
-            Max {limits?.max_contacts || 500} contacts · min {limits?.min_delay_seconds || 3}s delay
+            Max {limits?.max_contacts || 150} contacts · {minDelay}–{maxDelay}s delay
           </p>
         </div>
+
+        {quota ? (
+          <div
+            className={`mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 text-xs ${
+              quotaBlocked
+                ? 'bg-red-50 text-red-700'
+                : quota.warmup
+                  ? 'bg-amber-50 text-amber-800'
+                  : 'bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            <span className="font-semibold">
+              Aaj {quota.day_used}/{quota.day_limit} istemal · {remainingToday} bache
+            </span>
+            <span>· is ghante {quota.hour_used}/{quota.hour_limit}</span>
+            {quota.warmup ? (
+              <span>
+                · Warm-up: pehle {limits?.warmup_days || 1} din {quota.day_limit}/din, {warmupSeconds}s
+                delay
+              </span>
+            ) : null}
+            {cooldownLeft > 0 ? <span>· {Math.ceil(cooldownLeft / 60)} min rest</span> : null}
+          </div>
+        ) : null}
+
+        {quotaReason ? <p className="mt-2 text-xs font-semibold text-red-600">{quotaReason}</p> : null}
+
+        {repeatedText || linkInMessage ? (
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
+            <span className="font-semibold">Dhyan do:</span>{' '}
+            {repeatedText ? 'yehi text pichhle send me bhi tha — thoda badlein.' : null}
+            {repeatedText && linkInMessage ? ' ' : null}
+            {linkInMessage ? 'message me link hai — aise messages zyada risk lete hain.' : null}
+          </div>
+        ) : null}
+
+        {contactCount > 0 ? (
+          <p className="mt-2 text-xs text-slate-500">
+            Andazan {etaText} · har {breakEvery} message baad {Math.round(breakSeconds / 60)} min
+            break{quota?.warmup ? ` · warm-up me ${warmupSeconds}s+ delay` : ''}.
+          </p>
+        ) : null}
 
         <form onSubmit={startSend} className="mt-3 space-y-3">
           <div>
@@ -586,7 +710,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={jobRunning}
+                  disabled={jobActive}
                   className="rounded-lg border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand transition hover:bg-brand-soft disabled:opacity-50"
                 >
                   Import .vcf
@@ -606,7 +730,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
               onChange={(e) => setNumbers(e.target.value)}
               rows={6}
               placeholder={'923001234567\n923451234567\nName 03001234567\n\n…ya .vcf file import karein'}
-              disabled={jobRunning}
+              disabled={jobActive}
               className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
             />
             <span className="mt-1 block text-[10px] text-slate-400">
@@ -626,24 +750,56 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                 onChange={(e) => setCountryCode(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
                 placeholder="e.g. 92"
                 inputMode="numeric"
-                disabled={jobRunning}
+                disabled={jobActive}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
               />
             </label>
-            <label className="block">
+            <div className="block">
               <span className="mb-1 block text-xs font-semibold text-slate-600">
                 Delay between messages (seconds)
               </span>
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {[
+                  { label: 'Slow', value: Math.max(30, defaultDelay) },
+                  { label: 'Normal', value: defaultDelay },
+                  { label: 'Fast (risky)', value: minDelay },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={jobActive}
+                    onClick={() => {
+                      delayTouched.current = true;
+                      setDelaySeconds(preset.value);
+                    }}
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition disabled:opacity-50 ${
+                      Number(delaySeconds) === preset.value
+                        ? 'border-brand bg-brand-soft text-brand'
+                        : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {preset.label} {preset.value}s
+                  </button>
+                ))}
+              </div>
               <input
                 type="number"
-                min={limits?.min_delay_seconds || 3}
-                max={limits?.max_delay_seconds || 60}
+                min={minDelay}
+                max={maxDelay}
                 value={delaySeconds}
-                onChange={(e) => setDelaySeconds(e.target.value)}
-                disabled={jobRunning}
+                onChange={(e) => {
+                  delayTouched.current = true;
+                  setDelaySeconds(e.target.value);
+                }}
+                disabled={jobActive}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
               />
-            </label>
+              {quota?.warmup ? (
+                <span className="mt-1 block text-[10px] text-amber-700">
+                  Naye number ke liye server kam se kam {warmupSeconds}s lagayega.
+                </span>
+              ) : null}
+            </div>
           </div>
 
           <div>
@@ -655,7 +811,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                 <button
                   type="button"
                   onClick={insertNameToken}
-                  disabled={jobRunning}
+                  disabled={jobActive}
                   title="Har contact ke sath uska saved naam lag jayega"
                   className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
                 >
@@ -678,7 +834,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
               rows={5}
               maxLength={messageLimit}
               placeholder={'Assalam o Alaikum {name}, …'}
-              disabled={jobRunning}
+              disabled={jobActive}
               className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-lemon disabled:bg-slate-50"
             />
             <span className="mt-1 block text-[10px] text-slate-400">
@@ -715,7 +871,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                   <button
                     type="button"
                     onClick={removeImage}
-                    disabled={jobRunning}
+                    disabled={jobActive}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 disabled:opacity-50"
                   >
                     Remove
@@ -724,7 +880,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                 <button
                   type="button"
                   onClick={() => imageInputRef.current?.click()}
-                  disabled={jobRunning || imageBusy}
+                  disabled={jobActive || imageBusy}
                   className="rounded-lg border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand transition hover:bg-brand-soft disabled:opacity-50"
                 >
                   {imageBusy ? 'Uploading…' : image ? 'Change image' : 'Attach image'}
@@ -742,15 +898,18 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[11px] text-slate-400">
-              {account.connected
-                ? 'Ready to send.'
-                : 'Pehle is account ko connect karein — form filled rakha ja sakta hai.'}
+              {quotaReason
+                ? quotaReason
+                : account.connected
+                  ? `Ready to send · ${effectiveDelay}s delay · ${etaText}`
+                  : 'Pehle is account ko connect karein — form filled rakha ja sakta hai.'}
             </p>
             <button
               type="submit"
               disabled={
                 !account.connected ||
-                jobRunning ||
+                jobActive ||
+                quotaBlocked ||
                 starting ||
                 imageBusy ||
                 overLimit ||
@@ -759,7 +918,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
               }
               className="rounded-lg bg-gradient-to-br from-brand to-lemon px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {starting ? 'Starting…' : jobRunning ? 'Sending…' : 'Start bulk send'}
+              {starting ? 'Starting…' : jobActive ? 'Sending…' : 'Start bulk send'}
             </button>
           </div>
         </form>
@@ -780,17 +939,22 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
                 ) : null}
               </div>
               <p className="mt-0.5 text-xs text-slate-500">
-                {job.status === 'running'
+                {jobStatus === 'running'
                   ? 'Sending…'
-                  : job.status === 'cancelling'
-                    ? 'Cancelling after the current message…'
-                    : job.status === 'cancelled'
-                      ? 'Cancelled'
-                      : job.status === 'failed'
-                        ? 'Stopped with an error'
-                        : 'Finished'}
+                  : jobStatus === 'paused'
+                    ? 'Paused — baaki contacts safe hain.'
+                    : jobStatus === 'cancelling'
+                      ? 'Cancelling after the current message…'
+                      : jobStatus === 'cancelled'
+                        ? 'Cancelled'
+                        : jobStatus === 'failed'
+                          ? 'Stopped with an error'
+                          : 'Finished'}
                 {job.message_preview ? ` · “${job.message_preview}”` : ''}
               </p>
+              {job.pause_reason && jobStatus === 'paused' ? (
+                <p className="mt-0.5 text-xs font-semibold text-amber-700">{job.pause_reason}</p>
+              ) : null}
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
@@ -801,7 +965,25 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
               >
                 ⬇ Download log
               </button>
-              {jobRunning ? (
+              {jobStatus === 'running' ? (
+                <button
+                  type="button"
+                  onClick={pauseSend}
+                  className="rounded-lg border border-amber-200 px-3 py-1.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-50"
+                >
+                  ⏸ Pause
+                </button>
+              ) : null}
+              {jobStatus === 'paused' ? (
+                <button
+                  type="button"
+                  onClick={resumeSend}
+                  className="rounded-lg border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50"
+                >
+                  ▶ Resume
+                </button>
+              ) : null}
+              {jobActive ? (
                 <button
                   type="button"
                   onClick={cancelSend}
@@ -838,7 +1020,7 @@ function AccountCard({ account, limits, jobs, onChanged, onRemoved }) {
               </div>
             </div>
 
-            {!jobRunning && failedNumbers.length ? (
+            {!jobActive && failedNumbers.length ? (
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1027,10 +1209,11 @@ export default function WhatsAppBulk() {
         <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-800">
           <p className="font-semibold">Important</p>
           <p className="mt-1">
-            This uses your personal WhatsApp via WhatsApp Web. Bulk or unsolicited messages can get
-            the number limited or banned. Only message contacts who agreed to receive your messages,
-            keep a delay of at least 5–10 seconds, and avoid sending the exact same text to hundreds
-            of unknown numbers. Har account ka session alag se database me save hota hai.
+            This uses your personal WhatsApp via WhatsApp Web. Sirf un logon ko message karein jinhe
+            aapki taraf se message milna chahiye. Har account ka alag session, 10s+ irregular delay,
+            har 20 message baad 2–3 min break, 60/hour aur 200/day cap, aur nayi number ke liye 24h
+            warm-up hai. Spam/rate error par send apne aap ruk jata hai — Pause/Resume se control
+            kar sakte hain. In sab ke bawajood koi bhi number 100% ban-proof nahi hai.
           </p>
         </section>
       </div>

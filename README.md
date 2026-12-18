@@ -389,9 +389,9 @@ window.
    Contacts / WhatsApp. Names in the file are kept, duplicates are skipped.
 4. Optional: **Attach image** (JPG / PNG / WEBP, max 16 MB). The same image goes
    to every contact and the message becomes its caption.
-5. **Start bulk send** shows live progress; you can cancel, copy/reload the
-   numbers that failed, or **Download log** to save the whole result as a CSV
-   (number, name, status, detail, message id, account and time).
+5. **Start bulk send** shows live progress; you can **pause / resume**, cancel,
+   copy/reload the numbers that failed, or **Download log** to save the whole
+   result as a CSV (number, name, status, detail, message id, account and time).
 
 Personalisation:
 
@@ -410,22 +410,33 @@ Inbox:
   after the first message; it is not a credentials-based connection on the
   Channels page.
 
-Limits and safety:
+Limits and safe pacing:
 
-- Max **500 contacts** per send, delay **3–60 s** (default 7 s, randomised),
-  message up to **4096** characters, or **1024** characters when an image is
-  attached (WhatsApp's caption limit). Invalid numbers are reported, duplicates are
-  removed.
-- One send runs at a time **per account**; different accounts can send in
-  parallel. Progress survives a page reload; a server restart only keeps the
-  final summary in memory.
+- Max **150 contacts** per send, delay **10–120 s** (default **18 s**, jittered
+  **0.7×–1.5×**), plus a **2–3 min break after every 20 messages**. Message up to
+  **4096** characters, or **1024** when an image is attached (WhatsApp's caption
+  limit). Invalid numbers are reported, duplicates are removed.
+- Per-account caps: **60/hour** and **200/day**, a **10 min rest between jobs**,
+  and a **24 h warm-up** for a newly linked number (**20/hour, 30/day**, at least
+  **25 s** delay). Counters live in SQLite (`wa_qr_send_counters`), so a restart
+  cannot reset the day's quota. Status and the form show what is left.
+- A `spam / block / rate / restrict` style error **auto-pauses** the job and puts
+  the account in a 30 min cooldown. Manual **Pause / Resume** is also available;
+  resume re-checks the caps. Only one job runs **per account** (different accounts
+  may send in parallel). Progress survives a page reload.
 - Session keys are stored **encrypted** in SQLite (`wa_qr_auth`), prefixed by the
   account id, so each number stays linked separately and the R2 snapshot restores
   them after a deploy. Saved accounts reconnect automatically on restart. If
   `JWT_SECRET` changes, scan the QR again for every account.
-- Bulk/unsolicited messages can get a personal number **limited or banned**. Only
-  message people who agreed, keep a 5–10 s delay, and avoid identical text to
-  hundreds of unknown numbers.
+- Tunable via env: `WA_QR_MIN_DELAY_MS`, `WA_QR_DEFAULT_DELAY_MS`,
+  `WA_QR_MAX_DELAY_MS`, `WA_QR_HOURLY_CAP`, `WA_QR_DAILY_CAP`,
+  `WA_QR_WARMUP_DAYS`, `WA_QR_WARMUP_DAILY_CAP`, `WA_QR_WARMUP_HOURLY_CAP`,
+  `WA_QR_WARMUP_DELAY_MS`, `WA_QR_BREAK_EVERY`, `WA_QR_BREAK_MS`,
+  `WA_QR_JOB_COOLDOWN_MINUTES`, `WA_QR_ERROR_COOLDOWN_MINUTES`,
+  `WA_QR_MAX_CONTACTS`.
+- Bulk/unsolicited messages can still get a personal number **limited or banned**.
+  Only message people who agreed, keep the delay high, and avoid identical text or
+  links to hundreds of unknown numbers — no pacing setting is ban-proof.
 - Owner only: admins and agents get `403` from these endpoints.
 
 ## API (short)
@@ -450,7 +461,9 @@ Limits and safety:
 | POST | `/api/wa-qr/logout` | legacy: logout the first account (owner) |
 | POST | `/api/wa-qr/bulk` | legacy bulk send: `{ connection_id?, numbers, message, default_country_code, delay_seconds, media_url?, media_type? }` (owner) |
 | GET | `/api/wa-qr/bulk/:id` | send progress per contact (owner) |
-| POST | `/api/wa-qr/bulk/:id/cancel` | cancel a running send (owner) |
+| POST | `/api/wa-qr/bulk/:id/cancel` | cancel a running or paused send (owner) |
+| POST | `/api/wa-qr/bulk/:id/pause` | pause a running send (owner) |
+| POST | `/api/wa-qr/bulk/:id/resume` | resume a paused send, re-checking caps (owner) |
 | GET | `/api/conversations/:id` | thread |
 | POST | `/api/conversations/:id/reply` | send a reply |
 | POST | `/api/conversations/:id/status` | change status |

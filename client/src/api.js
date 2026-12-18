@@ -120,6 +120,8 @@ export const api = {
     }),
   waQrJob: (id) => request(`/wa-qr/bulk/${id}`),
   waQrCancel: (id) => request(`/wa-qr/bulk/${id}/cancel`, { method: 'POST' }),
+  waQrPause: (id) => request(`/wa-qr/bulk/${id}/pause`, { method: 'POST' }),
+  waQrResume: (id) => request(`/wa-qr/bulk/${id}/resume`, { method: 'POST' }),
   conversation: (id) => request(`/conversations/${id}`),
   reply: (id, payload) => request(`/conversations/${id}/reply`, { method: 'POST', body: payload }),
   editMessage: (id, messageId, body) =>

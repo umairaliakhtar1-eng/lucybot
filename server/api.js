@@ -808,6 +808,7 @@ router.get('/reports/daily-clients', requireAuth, requireOwner, (req, res) => {
 // A separate personal-number channel: scan once, then send one message to a
 // pasted list of contacts. Bulk sending is rate limited and capped server-side.
 const WA_QR_LIMITS = {
+  ...waQr.LIMITS,
   max_contacts: waQr.MAX_CONTACTS,
   min_delay_seconds: Math.round(waQr.MIN_DELAY_MS / 1000),
   max_delay_seconds: Math.round(waQr.MAX_DELAY_MS / 1000),
@@ -945,6 +946,24 @@ router.post('/wa-qr/bulk/:id/cancel', requireAuth, requireOwner, (req, res) => {
   const job = waQr.cancelJob(req.params.id);
   if (!job) return res.status(404).json({ error: 'Send job not found' });
   res.json({ job });
+});
+
+// Pause holds the job in place; resume re-checks the hourly/daily caps before
+// sending anything else, so a cooldown cannot be bypassed by clicking.
+router.post('/wa-qr/bulk/:id/pause', requireAuth, requireOwner, (req, res) => {
+  const job = waQr.pauseJob(req.params.id, (req.body || {}).reason);
+  if (!job) return res.status(404).json({ error: 'Send job not found' });
+  res.json({ job });
+});
+
+router.post('/wa-qr/bulk/:id/resume', requireAuth, requireOwner, (req, res) => {
+  try {
+    const job = waQr.resumeJob(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Send job not found' });
+    res.json({ job });
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message || 'Could not resume the send' });
+  }
 });
 
 router.get('/conversations/:id', requireAuth, (req, res) => {

@@ -101,6 +101,21 @@ CREATE TABLE IF NOT EXISTS wa_qr_auth (
   value TEXT NOT NULL
 );
 
+-- Small counters for safe WhatsApp bulk sending. One row per linked account:
+-- hourly/daily volume, warm-up age and cooldown. This is NOT the sending log
+-- (that is exported as CSV); it only enforces the rate limits across restarts.
+CREATE TABLE IF NOT EXISTS wa_qr_send_counters (
+  connection_id INTEGER PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE,
+  hour_start INTEGER NOT NULL DEFAULT 0,
+  hour_count INTEGER NOT NULL DEFAULT 0,
+  day_start INTEGER NOT NULL DEFAULT 0,
+  day_count INTEGER NOT NULL DEFAULT 0,
+  total_sent INTEGER NOT NULL DEFAULT 0,
+  first_connected_at INTEGER,
+  cooldown_until INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
 -- AI Knowledge Base. FAQs are the ONLY source of approved business answers
 -- for the AI receptionist. Everything is stored in SQLite so admin edits are
 -- live immediately - no redeploy or code change is needed.

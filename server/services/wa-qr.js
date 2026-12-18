@@ -26,10 +26,30 @@ const logger = pino({ level: process.env.WA_QR_LOG_LEVEL || 'silent' });
 // number, different reply path).
 const CHANNEL = 'whatsapp_qr';
 
-const MAX_CONTACTS = 500;
-const MIN_DELAY_MS = 3000;
-const MAX_DELAY_MS = 60000;
-const DEFAULT_DELAY_MS = 7000;
+function envInt(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
+}
+
+// Safe-pacing defaults. A personal number should never blast hundreds of
+// identical messages in one go - slow, irregular sending with caps and breaks
+// keeps the account healthy. All values can be tuned via env vars.
+const MAX_CONTACTS = envInt('WA_QR_MAX_CONTACTS', 150);
+const MIN_DELAY_MS = envInt('WA_QR_MIN_DELAY_MS', 10000);
+const MAX_DELAY_MS = envInt('WA_QR_MAX_DELAY_MS', 120000);
+const DEFAULT_DELAY_MS = envInt('WA_QR_DEFAULT_DELAY_MS', 18000);
+const HOURLY_CAP = envInt('WA_QR_HOURLY_CAP', 60);
+const DAILY_CAP = envInt('WA_QR_DAILY_CAP', 200);
+const WARMUP_DAYS = envInt('WA_QR_WARMUP_DAYS', 1);
+const WARMUP_DAILY_CAP = envInt('WA_QR_WARMUP_DAILY_CAP', 30);
+const WARMUP_HOURLY_CAP = envInt('WA_QR_WARMUP_HOURLY_CAP', 20);
+const WARMUP_DELAY_MS = envInt('WA_QR_WARMUP_DELAY_MS', 25000);
+const BREAK_EVERY = envInt('WA_QR_BREAK_EVERY', 20);
+const BREAK_MS = envInt('WA_QR_BREAK_MS', 150000);
+const JOB_COOLDOWN_MS = envInt('WA_QR_JOB_COOLDOWN_MINUTES', 10) * 60000;
+const ERROR_COOLDOWN_MS = envInt('WA_QR_ERROR_COOLDOWN_MINUTES', 30) * 60000;
+// WhatsApp/WebSocket errors that mean "slow down" rather than "bad number".
+const SPAM_ERROR_RE = /spam|block|ban|restrict|rate|too many|cooldown|flood|limit|suspend/i;
 const MAX_MESSAGE_CHARS = 4096;
 // WhatsApp limits media captions to 1024 characters.
 const MAX_CAPTION_CHARS = 1024;
@@ -272,6 +292,150 @@ function scheduleReconnect(session) {
   if (session.reconnectTimer.unref) session.reconnectTimer.unref();
 }
 
+// ------------------------------------------------------------- safe pacing
+// Counters live in SQLite (not memory) so a restart cannot reset the daily
+// limit. Windows use UTC hour/day boundaries; rows are created lazily.
+function hourBoundary(ts) {
+  return Math.floor(ts / 3600) * 3600;
+}
+
+function dayBoundary(ts) {
+  return Math.floor(ts / 86400) * 86400;
+}
+
+function getCounters(connectionId) {
+  const t = nowSec();
+  const hour = hourBoundary(t);
+  const day = dayBoundary(t);
+  const read = () =>
+    db.db.prepare('SELECT * FROM wa_qr_send_counters WHERE connection_id = ?').get(connectionId);
+  let row = read();
+  if (!row) {
+    try {
+      db.db
+        .prepare(
+          'INSERT OR IGNORE INTO wa_qr_send_counters (connection_id, hour_start, day_start, updated_at) VALUES (?, ?, ?, ?)'
+        )
+        .run(connectionId, hour, day, t);
+      row = read();
+    } catch {
+      // Connection was removed between listing and reading - fall through to
+      // an in-memory row so status calls never crash.
+    }
+  }
+  if (!row) {
+    return {
+      connection_id: connectionId,
+      hour_start: hour,
+      hour_count: 0,
+      day_start: day,
+      day_count: 0,
+      total_sent: 0,
+      first_connected_at: null,
+      cooldown_until: 0,
+    };
+  }
+  if (row.hour_start !== hour || row.day_start !== day) {
+    db.db
+      .prepare(
+        `UPDATE wa_qr_send_counters SET hour_start = ?, hour_count = ?, day_start = ?,
+          day_count = ?, updated_at = ? WHERE connection_id = ?`
+      )
+      .run(
+        hour,
+        row.hour_start === hour ? row.hour_count : 0,
+        day,
+        row.day_start === day ? row.day_count : 0,
+        t,
+        connectionId
+      );
+    row = read();
+  }
+  return row;
+}
+
+function markConnected(connectionId) {
+  const t = nowSec();
+  getCounters(connectionId);
+  db.db
+    .prepare(
+      'UPDATE wa_qr_send_counters SET first_connected_at = COALESCE(first_connected_at, ?), updated_at = ? WHERE connection_id = ?'
+    )
+    .run(t, t, connectionId);
+}
+
+function recordSent(connectionId) {
+  const row = getCounters(connectionId);
+  db.db
+    .prepare(
+      'UPDATE wa_qr_send_counters SET hour_count = ?, day_count = ?, total_sent = ?, updated_at = ? WHERE connection_id = ?'
+    )
+    .run(row.hour_count + 1, row.day_count + 1, row.total_sent + 1, nowSec(), connectionId);
+}
+
+function setCooldown(connectionId, untilSec) {
+  getCounters(connectionId);
+  db.db
+    .prepare('UPDATE wa_qr_send_counters SET cooldown_until = ?, updated_at = ? WHERE connection_id = ?')
+    .run(Math.max(0, Math.round(untilSec)), nowSec(), connectionId);
+}
+
+function getQuota(connectionId) {
+  const row = getCounters(connectionId);
+  const t = nowSec();
+  const warmup = !row.first_connected_at || t - row.first_connected_at < WARMUP_DAYS * 86400;
+  return {
+    hour_used: row.hour_count,
+    hour_limit: warmup ? Math.min(HOURLY_CAP, WARMUP_HOURLY_CAP) : HOURLY_CAP,
+    day_used: row.day_count,
+    day_limit: warmup ? Math.min(DAILY_CAP, WARMUP_DAILY_CAP) : DAILY_CAP,
+    total_sent: row.total_sent,
+    warmup,
+    warmup_until: row.first_connected_at
+      ? row.first_connected_at + WARMUP_DAYS * 86400
+      : null,
+    cooldown_until: row.cooldown_until,
+    min_delay_ms: warmup ? Math.max(WARMUP_DELAY_MS, MIN_DELAY_MS) : MIN_DELAY_MS,
+  };
+}
+
+function quotaMessage(quota) {
+  const t = nowSec();
+  if (quota.cooldown_until > t) {
+    return `Is account thoda rest par hai — ${Math.ceil((quota.cooldown_until - t) / 60)} min baad dobara try karein.`;
+  }
+  if (quota.hour_used >= quota.hour_limit) {
+    return 'Is account ka hourly sending limit ho gaya. Aghle ghante try karein.';
+  }
+  if (quota.day_used >= quota.day_limit) {
+    return 'Is account ka daily sending limit ho gaya. Kal dobara try karein.';
+  }
+  return null;
+}
+
+function quotaError(quota) {
+  const message = quotaMessage(quota);
+  if (!message) return null;
+  const err = new Error(message);
+  err.status = 429;
+  return err;
+}
+
+const LIMITS = {
+  min_delay_ms: MIN_DELAY_MS,
+  max_delay_ms: MAX_DELAY_MS,
+  default_delay_ms: DEFAULT_DELAY_MS,
+  max_contacts: MAX_CONTACTS,
+  hourly_cap: HOURLY_CAP,
+  daily_cap: DAILY_CAP,
+  warmup_days: WARMUP_DAYS,
+  warmup_daily_cap: WARMUP_DAILY_CAP,
+  warmup_delay_ms: WARMUP_DELAY_MS,
+  break_every: BREAK_EVERY,
+  break_ms: BREAK_MS,
+  job_cooldown_ms: JOB_COOLDOWN_MS,
+};
+
 // ------------------------------------------------------------- accounts CRUD
 function listQrConnections() {
   migrateLegacySession();
@@ -297,6 +461,8 @@ function getSessionStatus(session) {
     bulk_running: [...jobs.values()].filter(
       (job) => job.connection_id === session.id && job.status === 'running'
     ).length,
+    limits: LIMITS,
+    quota: getQuota(session.id),
   };
 }
 
@@ -455,6 +621,7 @@ async function connectSession(session) {
         session.qr_data_url = null;
         session.last_error = null;
         session.connected_at = nowSec();
+        markConnected(session.id); // starts the 24h warm-up clock (once)
         const user = socket.user || {};
         const rawId = String(user.id || '');
         session.me = {
@@ -580,6 +747,7 @@ function getStatus(id) {
       updated_at: nowSec(),
       has_session: false,
       bulk_running: 0,
+      limits: LIMITS,
     };
   }
   return getSessionStatus(session);
@@ -596,11 +764,23 @@ function sleep(ms) {
   });
 }
 
+// Pause-aware sleep: time spent paused does not count towards the delay, and a
+// cancel request is noticed within ~250ms.
 async function waitWithCancel(job, ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
+  let remaining = ms;
+  let last = Date.now();
+  while (remaining > 0) {
     if (job.cancel_requested) return;
-    await sleep(Math.min(250, end - Date.now()));
+    if (job.status === 'paused') {
+      await sleep(250);
+      last = Date.now();
+      continue;
+    }
+    const now = Date.now();
+    remaining -= now - last;
+    last = now;
+    if (remaining <= 0) break;
+    await sleep(Math.min(250, remaining));
   }
 }
 
@@ -908,8 +1088,15 @@ async function sendText(to, text, attachment, connectionId) {
   }
 }
 
+// Wider spread than the old +/-25%: a fixed rhythm looks robotic. 0.7x-1.5x
+// keeps even the "fast" preset irregular while staying near the chosen delay.
 function jitter(ms) {
-  return Math.round(ms * (0.75 + Math.random() * 0.5));
+  return Math.round(ms * (0.7 + Math.random() * 0.8));
+}
+
+// Longer breaks between groups of sends (2-3 minutes by default).
+function breakDuration() {
+  return Math.round(BREAK_MS * (0.8 + Math.random() * 0.4));
 }
 
 // A contacts line can carry a display name in front of the number, which is the
@@ -960,6 +1147,8 @@ function jobSummary(job) {
     media_type: job.media_type || null,
     media_url: job.media_url || null,
     delay_ms: job.delay_ms,
+    effective_delay_ms: job.effective_delay_ms || job.delay_ms,
+    pause_reason: job.pause_reason || null,
     connection_id: job.connection_id || null,
     connection_name: job.connection_name || null,
     created_at: job.created_at,
@@ -968,13 +1157,119 @@ function jobSummary(job) {
   };
 }
 
+// The resumable sending loop. One job per account runs at a time; pause holds
+// the loop in place without losing the remaining contacts.
+async function runJob(job, session, text, image) {
+  if (job._running) return;
+  job._running = true;
+  try {
+    for (const item of job.results) {
+      while (job.status === 'paused' && !job.cancel_requested) {
+        await sleep(250);
+      }
+      if (job.cancel_requested || job.status === 'cancelling') break;
+      if (item.status !== 'pending') continue;
+
+      // Re-check caps before each send: an hour/day boundary or a cooldown can
+      // be reached while a long job is already in progress.
+      const quotaNow = getQuota(session.id);
+      const reason = quotaMessage(quotaNow);
+      if (reason) {
+        job.status = 'paused';
+        job.pause_reason = reason;
+        emitStatus(session);
+        continue;
+      }
+
+      if (session.phase !== 'open' || !session.sock) {
+        item.status = 'failed';
+        item.error = 'WhatsApp disconnected during the send';
+        job.failed += 1;
+        job.pending -= 1;
+        continue;
+      }
+
+      try {
+        const found = await session.sock.onWhatsApp(item.number);
+        const match = Array.isArray(found) ? found.find((entry) => entry && entry.exists) : null;
+        if (!match) throw new Error('This number is not on WhatsApp');
+        const jid = match.jid || `${item.number}@s.whatsapp.net`;
+        let caption = personalize(text, item.name);
+        if (image && caption.length > MAX_CAPTION_CHARS) {
+          caption = caption.slice(0, MAX_CAPTION_CHARS).trimEnd();
+        }
+        const content = image
+          ? { image: image.buffer, mimetype: image.mimetype, ...(caption ? { caption } : {}) }
+          : { text: caption };
+        const sent = await session.sock.sendMessage(jid, content);
+        item.status = 'sent';
+        item.message_id = sent?.key?.id || null;
+        job.sent += 1;
+        recordSent(session.id);
+      } catch (e) {
+        const message = String(e?.message || e).slice(0, 300);
+        item.status = 'failed';
+        item.error = message;
+        job.failed += 1;
+        // A spam/rate/block error means "slow down", not "bad number".
+        if (SPAM_ERROR_RE.test(message)) {
+          setCooldown(session.id, nowSec() + ERROR_COOLDOWN_MS / 1000);
+          job.status = 'paused';
+          job.pause_reason = `WhatsApp ne sending slow karne ko kaha (${message.slice(0, 90)}). ${Math.round(ERROR_COOLDOWN_MS / 60000)} min baad resume karein.`;
+          emitStatus(session);
+        }
+      }
+      job.pending -= 1;
+
+      if (job.cancel_requested || job.status === 'paused') continue;
+
+      // Long break after every group, but not after the final contact.
+      const morePending = job.results.some((result) => result.status === 'pending');
+      if (morePending && job.sent > 0 && job.sent % BREAK_EVERY === 0) {
+        await waitWithCancel(job, breakDuration());
+      }
+      if (job.cancel_requested || job.status === 'paused') continue;
+      // Jitter must not push a send under the hard minimum (25s while warming up).
+      await waitWithCancel(
+        job,
+        Math.max(quotaNow.min_delay_ms, jitter(job.effective_delay_ms))
+      );
+    }
+
+    if (job.cancel_requested) {
+      job.status = 'cancelled';
+      job.finished_at = nowSec();
+    } else if (job.status === 'running') {
+      job.status = 'done';
+      job.finished_at = nowSec();
+      // Short rest so two back-to-back jobs cannot form a burst.
+      setCooldown(session.id, job.finished_at + JOB_COOLDOWN_MS / 1000);
+    }
+    emitStatus(session);
+  } catch (e) {
+    job.status = 'failed';
+    job.last_error = String(e?.message || e);
+    job.finished_at = nowSec();
+    emitStatus(session);
+  } finally {
+    job._running = false;
+  }
+}
+
 function pruneJobs() {
   const done = [...jobs.values()]
-    .filter((job) => job.status !== 'running')
+    .filter((job) => job.status !== 'running' && job.status !== 'paused')
     .sort((a, b) => b.created_at - a.created_at);
   for (const job of done.slice(20)) jobs.delete(job.id);
   for (const [id, job] of jobs) {
-    if (job.status !== 'running' && nowSec() - job.finished_at > 3600) jobs.delete(id);
+    // Paused/cancelling jobs have no finished_at and must never be pruned.
+    if (
+      !['running', 'paused', 'cancelling'].includes(job.status) &&
+      job.finished_at &&
+      nowSec() - job.finished_at > 3600
+    ) {
+      jobs.delete(id);
+    }
   }
 }
 
@@ -1063,14 +1358,23 @@ async function startBulk({
     throw err;
   }
   // One send at a time per account - different accounts may send in parallel.
-  const running = [...jobs.values()].find(
-    (job) => job.connection_id === session.id && job.status === 'running'
+  const busy = [...jobs.values()].find(
+    (job) =>
+      job.connection_id === session.id &&
+      ['running', 'paused', 'cancelling'].includes(job.status)
   );
-  if (running) {
-    const err = new Error('A bulk send is already running for this account. Wait or cancel it.');
+  if (busy) {
+    const err = new Error(
+      'Is account par pehle se ek bulk send chal/jhool raha hai. Pehle Resume ya Cancel karein.'
+    );
     err.status = 409;
     throw err;
   }
+
+  // Hard caps live in the DB so a restart cannot reset the day's count.
+  const quota = getQuota(session.id);
+  const limitError = quotaError(quota);
+  if (limitError) throw limitError;
 
   const text = String(message || '').trim();
   const hasImage = Boolean(String(mediaUrl || '').trim());
@@ -1110,6 +1414,8 @@ async function startBulk({
     MAX_DELAY_MS,
     Math.max(MIN_DELAY_MS, Math.round((Number(delaySeconds) || DEFAULT_DELAY_MS / 1000) * 1000))
   );
+  // New numbers get a slower floor for their first day.
+  const effectiveDelayMs = quota.warmup ? Math.max(delayMs, WARMUP_DELAY_MS) : delayMs;
 
   const seen = new Set();
   const results = [];
@@ -1150,6 +1456,8 @@ async function startBulk({
     media_type: image ? 'image' : null,
     media_url: image ? image.url : null,
     delay_ms: delayMs,
+    effective_delay_ms: effectiveDelayMs,
+    pause_reason: null,
     connection_id: session.id,
     connection_name: session.name,
     created_at: nowSec(),
@@ -1159,61 +1467,8 @@ async function startBulk({
   };
   jobs.set(job.id, job);
   emitStatus(session);
-
-  (async () => {
-    for (const item of job.results) {
-      if (job.cancel_requested) break;
-      if (item.status !== 'pending') continue;
-
-      if (session.phase !== 'open' || !session.sock) {
-        item.status = 'failed';
-        item.error = 'WhatsApp disconnected during the send';
-        job.failed += 1;
-        job.pending -= 1;
-        continue;
-      }
-
-      try {
-        const found = await session.sock.onWhatsApp(item.number);
-        const match = Array.isArray(found) ? found.find((entry) => entry && entry.exists) : null;
-        if (!match) throw new Error('This number is not on WhatsApp');
-        const jid = match.jid || `${item.number}@s.whatsapp.net`;
-        let caption = personalize(text, item.name);
-        if (image && caption.length > MAX_CAPTION_CHARS) {
-          caption = caption.slice(0, MAX_CAPTION_CHARS).trimEnd();
-        }
-        const content = image
-          ? {
-              image: image.buffer,
-              mimetype: image.mimetype,
-              ...(caption ? { caption } : {}),
-            }
-          : { text: caption };
-        const sent = await session.sock.sendMessage(jid, content);
-        item.status = 'sent';
-        item.message_id = sent?.key?.id || null;
-        job.sent += 1;
-      } catch (e) {
-        item.status = 'failed';
-        item.error = String(e?.message || e).slice(0, 300);
-        job.failed += 1;
-      }
-      job.pending -= 1;
-
-      if (!job.cancel_requested) {
-        await waitWithCancel(job, jitter(job.delay_ms));
-      }
-    }
-
-    job.status = job.cancel_requested ? 'cancelled' : 'done';
-    job.finished_at = nowSec();
-    emitStatus(session);
-  })().catch((e) => {
-    job.status = 'failed';
-    job.last_error = String(e?.message || e);
-    job.finished_at = nowSec();
-    emitStatus(session);
-  });
+  // Not awaited: the caller gets the job immediately and polls /status.
+  runJob(job, session, text, image);
 
   return jobSummary(job);
 }
@@ -1234,10 +1489,42 @@ function listJobs() {
 function cancelJob(id) {
   const job = jobs.get(String(id));
   if (!job) return null;
-  if (job.status === 'running') {
+  if (job.status === 'running' || job.status === 'paused') {
     job.cancel_requested = true;
     job.status = 'cancelling';
+    emitStatus(getSession(job.connection_id));
   }
+  return jobSummary(job);
+}
+
+function pauseJob(id, reason) {
+  const job = jobs.get(String(id));
+  if (!job) return null;
+  if (job.status === 'running') {
+    job.status = 'paused';
+    job.pause_reason = reason || 'Paused by you';
+    emitStatus(getSession(job.connection_id));
+  }
+  return jobSummary(job);
+}
+
+function resumeJob(id) {
+  const job = jobs.get(String(id));
+  if (!job) return null;
+  if (job.status !== 'paused') return jobSummary(job);
+
+  // Re-check caps on resume so a cooldown cannot be bypassed by clicking.
+  const reason = quotaMessage(getQuota(job.connection_id));
+  if (reason) {
+    job.pause_reason = reason;
+    emitStatus(getSession(job.connection_id));
+    const err = new Error(reason);
+    err.status = 429;
+    throw err;
+  }
+  job.status = 'running';
+  job.pause_reason = null;
+  emitStatus(getSession(job.connection_id));
   return jobSummary(job);
 }
 
@@ -1254,6 +1541,9 @@ module.exports = {
   getJob,
   listJobs,
   cancelJob,
+  pauseJob,
+  resumeJob,
+  LIMITS,
   normalizeNumber,
   splitNameAndNumber,
   personalize,
